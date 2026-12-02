@@ -24,15 +24,11 @@ Current state and open work. Delivered work lives in `docs/release-notes.md`.
   PyPI publication, ever.** The workflow builds, metadata-checks, clean-installs
   and attaches the artifacts; tagging `v` + `sift.__version__` and creating the
   Release stay explicit owner actions. Pre-release checks: `docs/development.md`.
-- [x] A numpydoc docstring for every `sift.__all__` export, pinned by two tests:
-      `tests/test_docstring_coverage.py` for structure (summary line, 8 non-empty
-      lines, a `name : type` entry for every signature parameter including
-      `*args`/`**kwargs`, `Returns`/`Yields` for functions, `Examples` for every
-      export) and `tests/test_docstring_examples.py`, which executes each
-      docstring's `>>>` statements under warnings-as-errors.
-- [x] CI execution of every fenced `python` block in the manual set:
-      `tests/test_docs_examples.py` for the six `docs/` manuals and `DOCS.MD`,
-      `tests/test_docs_smoke.py` for the README.
+- [x] A numpydoc docstring for every `sift.__all__` export and executable
+      README checks: `scripts/generate_api_reference.py --check` validates API
+      reference coverage, `tests/test_public_api.py` executes the README blocks
+      and checks public exports, and changed manual/docstring examples are
+      verified during review per `docs/development.md`.
 - [x] 0.9.0 release preparation: bump `sift.__version__` to `0.9.0`, finalize
       the release-notes section, and run the pre-release smoke from
       `docs/development.md` on the release PR.
@@ -57,9 +53,8 @@ Current state and open work. Delivered work lives in `docs/release-notes.md`.
 - The residual boundary is documented, not removed, and deliberately so: a level
   seen twice or more inside a fold still transmits its sibling rows' targets, so
   a *near*-unique identifier whose rows share a latent target stays selectable
-  (measured `corr(enc, y) ~ 0.88` on 300 IDs x 2 rows). Pinned by the three
-  `test_near_unique_ids_*` / `test_grouping_an_identifiers_rows_*` cases in
-  `tests/contracts/test_target_cv_encoding.py`.
+  (measured `corr(enc, y) ~ 0.88` on 300 IDs x 2 rows). Pinned by the
+  near-unique identifier boundary checks in `tests/test_target_encoding.py`.
 - The full-data supervised encoders (`loo`, `target`, `james_stein`,
   `loo_logit`) still need `allow_full_data_target_encoding=True` and are not
   cross-fitted; `KnockoffSelector` rejects `target_cv` outright.
