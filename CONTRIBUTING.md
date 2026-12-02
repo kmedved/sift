@@ -41,7 +41,7 @@ small so importing `sift` does not require CatBoost or categorical encoders.
 
 Public API changes should update the relevant docs:
 
-- `DOCS.MD` is the canonical full manual and is checked by docs smoke tests.
+- `DOCS.MD` is the full API manual.
 - `README.md` should remain a fast orientation page.
 - `docs/reference/` is generated from `sift.__all__`; run
   `python scripts/generate_api_reference.py` after changing the public surface.
@@ -60,12 +60,11 @@ unless the fitted feature model is the true Model-X distribution.
 
 ## Running Tests
 
-Run the focused tests that match your change, then run the docs smoke test if
-you touched public docs or exports.
+Run the domain tests for your change. For changes to exports or the README, run
+the public API tests and check that the reference builds.
 
 ```bash
-python -m pytest -q tests/test_smoke.py
-python -m pytest -q tests/test_docs_smoke.py
+python -m pytest -q tests/test_public_api.py
 python scripts/generate_api_reference.py --check
 mkdocs build --strict
 ```
@@ -73,13 +72,12 @@ mkdocs build --strict
 Useful focused slices:
 
 ```bash
-python -m pytest -q tests/test_selector_classes.py
-python -m pytest -q tests/test_knockoff_filter.py
-python -m pytest -q tests/test_knockoff_sampler.py
-python -m pytest -q tests/test_knockoff_fdr_control.py
+python -m pytest -q tests/test_sklearn_selectors.py
+python -m pytest -q tests/test_knockoff_discovery.py
+python -m pytest -q tests/test_gaussian_knockoffs.py
 python -m pytest -q tests/test_boruta.py
 python -m pytest -q tests/test_catboost_selection.py
-python -m pytest -q tests/test_sample_rows.py
+python -m pytest -q tests/test_row_sampling.py
 ```
 
 Before a release-oriented patch, run:
@@ -122,7 +120,7 @@ For sklearn-style selector classes, also check:
 ## Pull Request Checklist
 
 - [ ] Tests pass locally for the affected area.
-- [ ] `tests/test_docs_smoke.py` passes when exports or docs changed.
+- [ ] `tests/test_public_api.py` passes when exports or README examples change.
 - [ ] New public APIs are documented.
 - [ ] Release notes mention user-facing behavior changes.
 - [ ] Optional dependencies remain optional.

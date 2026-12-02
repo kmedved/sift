@@ -23,8 +23,9 @@ python -m pip install -e ".[all]"
 
 ## Validation
 
-Pull requests and main pushes run the smoke and documentation-smoke tests,
-critical lint checks, and a clean wheel install. Use **Run workflow** on the
+Pull requests and main pushes check public imports, README examples and
+selected numerical contracts. They also run lint and install a clean wheel.
+Use **Run workflow** on the
 **Tests** workflow for the full Python matrix, dependency-floor, optional
 CatBoost, latest-dependency, documentation-build, and benchmark checks before
 releases or for numerical changes.
@@ -38,14 +39,14 @@ python -m pytest -q
 Run focused slices while working on specific areas:
 
 ```bash
-python -m pytest tests/test_docs_smoke.py -q
-python -m pytest tests/test_cefsplus.py tests/test_cefsplus_binary.py -q
-python -m pytest tests/test_knockoff_sampler.py tests/test_knockoff_filter.py tests/test_knockoff_fdr_control.py -q
-python -m pytest tests/test_select_k_auto_no_target_leak.py tests/test_jmi_weights.py -q
-python -m pytest tests/test_mrmr_parallel.py tests/test_filter_results.py -q
-python -m pytest tests/test_stability_selection.py tests/test_block_bootstrap.py -q
-python -m pytest tests/test_selector_classes.py tests/test_boruta_groups_without_time_split.py -q
-python -m pytest tests/test_importance.py tests/test_permute.py -q
+python -m pytest tests/test_public_api.py -q
+python -m pytest tests/test_cefsplus_multitarget.py tests/test_cefsplus_binary.py -q
+python -m pytest tests/test_gaussian_knockoffs.py tests/test_knockoff_discovery.py -q
+python -m pytest tests/test_target_encoding.py tests/test_subset_evaluation.py -q
+python -m pytest tests/test_filter_rankings.py tests/test_feature_caches.py -q
+python -m pytest tests/test_stability_selection.py tests/test_stabilized.py -q
+python -m pytest tests/test_sklearn_selectors.py tests/test_boruta.py -q
+python -m pytest tests/test_permutation_importance.py -q
 ```
 
 Check formatting-sensitive diffs:
@@ -62,17 +63,16 @@ collects the suite from anywhere in the repository. Three markers are registered
 
 | marker | meaning |
 | --- | --- |
-| `slow` | Monte-Carlo or large-fixture tests: the `test_knockoff_fdr_control.py` seed loops, the Auto-K null-calibration simulation, the 12k-row D10 design, and the 25k-row knockoff sampler draw. |
+| `slow` | Monte Carlo knockoff discovery checks and the large Gaussian knockoff covariance draw. |
 | `catboost` | Needs the optional `catboost` dependency. |
 | `categorical` | Needs the optional `category_encoders` dependency. |
 
-The markers sit beside the existing `pytest.importorskip` gates rather than
-replacing them, so the suite still skips cleanly without the optional packages;
-the markers exist so a run can *select* those tests. Useful selections:
+The dependency markers select cases for an installed backend. Individual
+tests skip when the backend is unavailable. To run a marked subset:
 
 ```bash
-python -m pytest -m "not slow" -q          # ~11 tests fewer, ~60s faster
-python -m pytest -m slow -q                # the Monte-Carlo tests only
+python -m pytest -m "not slow" -q
+python -m pytest -m slow -q
 python -m pytest -m "catboost or categorical" -q
 ```
 
@@ -122,13 +122,12 @@ nothing.
 
 ## Documentation Checks
 
-`README.md` is the package long description; its links must therefore be
-absolute and render correctly outside a repository checkout. `DOCS.MD` is the
-detailed API manual. The docs smoke tests verify the README examples,
-documented top-level exports, and install extras.
+`README.md` is the package long description. Its links should be absolute so they
+work outside the checkout. The public API tests import the supported names and
+execute each fenced Python example in the README in a fresh namespace.
 
 ```bash
-python -m pytest tests/test_docs_smoke.py -q
+python -m pytest tests/test_public_api.py -q
 ```
 
 When adding or renaming public exports, update both `sift/__init__.py` and
@@ -138,106 +137,25 @@ update `README.md`, [docs/user-guide.md](user-guide.md),
 
 ### Docstring standard
 
-Every name in `sift.__all__` carries a substantive
-[numpydoc](https://numpydoc.readthedocs.io/en/latest/format.html) docstring.
-This has been a release gate since 0.9.0, not a style preference: the
-docstrings are the source the generated API reference (`docs/reference/`) is
-built from.
+The generated API reference takes its text from the public
+[numpydoc docstrings](https://numpydoc.readthedocs.io/en/latest/format.html).
+Document accepted values, defaults, result types and the errors each entry
+point can raise. For estimators, include constructor parameters and fitted
+attributes. Keep examples small enough for readers to run and identify any
+optional dependencies they need.
 
-Two tests enforce the standard. `__version__` is exempt from both; every other
-name in `sift.__all__` is in scope.
+### Checking examples and generated pages
 
-`tests/test_docstring_coverage.py` checks structure:
+Run changed examples in `DOCS.MD`, the guides and the docstrings while reviewing
+them. The README examples run automatically in `tests/test_public_api.py`.
+Check generated reference pages, the input-support table and the rendered
+documentation with:
 
-| requirement | applies to |
-| --- | --- |
-| a non-empty summary line | every export |
-| at least 8 non-empty docstring lines | every export |
-| every signature parameter named as a `name : type` entry | functions, under `Parameters`; classes, under `Parameters` or `Attributes`, read off `__init__` |
-| a `Returns` or `Yields` section | functions |
-| an `Examples` section with at least one runnable `>>>` statement | every export, except the four optional-dependency exports pinned by name in `LITERAL_EXAMPLE_EXPORTS` (`select_boruta_shap`, `catboost_select`, `catboost_regression`, `catboost_classif`), whose examples are literal blocks that must name the dependency; the set is asserted exactly, so it cannot grow silently |
-
-The parameter check includes `*args` and `**kwargs`: a variadic in the signature
-has to appear as its own entry, spelled with the stars. For a class the two
-sections are pooled, so a constructor argument documented under `Attributes`
-rather than `Parameters` still satisfies the check.
-
-`tests/test_docstring_examples.py` checks that the examples run. It parses each
-docstring with `doctest` and executes the `>>>` statements under
-warnings-as-errors, so an example that emits an unasserted `UserWarning` or
-`FutureWarning` fails the suite. It deliberately does **not** compare printed
-output: NumPy 2 scalar reprs differ across the CI matrix, so an expected-output
-line would pin the docstring to one interpreter. It also runs the `Examples`
-sections of the public methods and properties that exported classes define
-inside `sift` (ids like `SelectionView.proxies`), executes a statement whose
-documented output is a traceback inside `pytest.raises` with the exception
-type checked, and runs each case in a fresh namespace with a temporary
-working directory. Only three things leave an example unrun — a leading
-`# doctest: +SKIP` (a later one skips just that statement), a missing
-CatBoost extra when the section uses it, and the pinned literal blocks above.
-
-**What neither test checks: defaults and accepted values.** Nothing compares the
-`default=...` text or the listed choices in a description against the actual
-signature, so a docstring can name a stale default and stay green. That stays a
-review responsibility.
-
-Beyond the mechanical floors, a good docstring also has a `Returns` section
-naming the concrete type rather than a bare `object`, and `Raises` for the
-validation errors the entry point owns. A class documents its constructor
-parameters and its fitted attributes (the trailing-underscore ones) rather than
-repeating the function docstring it wraps. Keep parameter descriptions honest
-about defaults, since nothing checks them mechanically (see above); the 1.0.0
-section of [docs/release-notes.md](release-notes.md) lists the defaults 1.0
-changed.
-
-### Executable documentation blocks
-
-Every fenced `python` block in the manual set executes in CI. The covered files
-are:
-
-- `README.md`
-- `DOCS.MD`
-- `docs/user-guide.md`
-- `docs/ADVANCED.md`
-- `docs/troubleshooting.md`
-- `docs/results.md`
-
-The API reference is generated from the public docstrings rather than carrying
-its own runnable examples. `python scripts/generate_api_reference.py --check`
-proves that each `sift.__all__` export has exactly one current source page;
-`python scripts/generate_data_type_matrix.py --check` proves that
-[docs/data-type-support.md](data-type-support.md) matches a live probe of the
-public selector entry points; `mkdocs build --strict` renders those pages and
-fails on documentation warnings.
-
-**Blocks are standalone by default.** Each block runs in a fresh namespace, so
-it must build its own `X`, `y`, and imports. Prefer tiny synthetic data
-(a few hundred rows and a handful of columns) over `make_regression` at scale:
-the runner allows roughly 20 s per block, and the suite runs under
-warnings-as-errors, so a block that emits an unasserted `UserWarning` or
-`FutureWarning` fails the run exactly as a test would.
-
-Three HTML comments change how a block is handled. Put the marker immediately
-before the fence; one blank line between marker and fence is allowed.
-
-| marker | effect |
-| --- | --- |
-| `<!-- sift-doc: skip reason="..." -->` | do not execute; the reason is required |
-| `<!-- sift-doc: requires=catboost -->` | execute only when the named module imports; any module name works (`matplotlib`, `category_encoders`), and several `requires=` tokens may be combined in one marker |
-| `<!-- sift-doc: continues -->` | execute in the *previous* block's namespace |
-
-Use `continues` only where the narrative genuinely builds across two blocks —
-fitting in one and inspecting the fitted object in the next, for example. A
-chain of `continues` blocks fails as a unit and is much harder to debug than
-one self-contained block, and a reader who lands on the page from a search
-result cannot copy it.
-
-`bash` blocks are not executed; neither are blocks in the specs, the release
-notes, `docs/architecture.md`, `docs/ALGORITHMS.md`, or `CONTRIBUTING.md`.
-
-All three gates — docstring coverage, docstring examples, and manual block
-execution — run as part of the ordinary `python -m pytest -q`, so a docs-only
-change still needs a suite run before it ships.
+```bash
+python scripts/generate_api_reference.py --check
+python scripts/generate_data_type_matrix.py --check
+mkdocs build --strict
+```
 
 ### Stale references
 
@@ -380,9 +298,8 @@ exactly.
 
 The manual `benchmark-smoke` job regenerates the Auto-K G1-G6 gate table from
 the committed raw campaign CSVs and uploads it as the `sift-auto-k-gate-table`
-artifact. The summarizer is deterministic — `tests/test_auto_k_gate_summary.py`
-pins the exact output bytes of a synthetic fixture — so the job also verifies the
-regenerated table against the committed one.
+artifact. The job compares the regenerated metrics with the committed table
+using the summarizer’s `--verify-against` option.
 
 That verification is **numeric, not `cmp`**. Gate floats are rendered with 12
 significant digits and compared with `rtol=1e-9`; every other cell must match
@@ -412,7 +329,6 @@ Before release-oriented promotion, run:
 
 ```bash
 python -m pytest -q
-python -m pytest tests/test_docs_smoke.py -q
 python -m pytest tests/test_benchmarks.py -q
 python -m build --wheel
 python -m twine check dist/*
@@ -430,13 +346,6 @@ The release workflow verifies the exact wheel it attaches to the existing GitHub
 Release. There is no publication step and no package index: releasing SIFT means
 creating a GitHub Release with the checked source and wheel distributions
 attached, and nothing else.
-
-For the 0.9.0 release bundle, the focused smoke is:
-
-```bash
-python -m pytest tests/test_docs_smoke.py tests/test_benchmarks.py -q
-python benchmarks/bench_knockoffs.py --quick --output /tmp/bench-knockoffs.json
-```
 
 ## Generated Files
 

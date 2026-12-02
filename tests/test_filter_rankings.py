@@ -1,0 +1,889 @@
+"""Independent ranking calculations for mRMR, JMI and JMIM."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.spatial.distance import cdist
+from scipy.special import digamma, ndtri
+
+import sift
+from sift import (
+    BorutaSelector,
+    StabilitySelector,
+    build_cache,
+    select_cached,
+    select_cefsplus,
+    select_jmi,
+    select_jmim,
+    select_mrmr,
+)
+from sift._preprocess import validate_inputs
+from sift.estimators import joint_mi as jmi
+from sift.estimators.copula import (
+    greedy_corr_prune,
+    weighted_corr_with_vector,
+    weighted_rank_gauss_1d,
+)
+from sift.estimators.joint_mi import (
+    _quantile_bin,
+    _weighted_percentile,
+    binned_joint_mi,
+    binned_joint_mi_indexed,
+    binned_joint_mi_indexed_prebinned,
+    ksg_joint_mi,
+    quantile_bin_matrix,
+)
+from sift.estimators.relevance import ks_classif
+
+
+@dataclass(frozen=True)
+class WeightedContractData:
+    """A regime-shift fixture whose preferred feature is weight-dependent."""
+
+    X: pd.DataFrame
+    y: np.ndarray
+    sample_weight: np.ndarray
+
+
+@pytest.fixture(scope="module")
+def weighted_regression_data() -> WeightedContractData:
+    """Favor ``major`` by row count and ``minor`` by total sample weight."""
+    n_major, n_minor = (12, 6)
+    major_target = np.linspace(-2.0, 2.0, n_major)
+    minor_target = np.linspace(-2.0, 2.0, n_minor)
+    y = np.concatenate((major_target, minor_target))
+    X = pd.DataFrame(
+        {
+            "major": np.concatenate(
+                (
+                    major_target + 0.03 * np.sin(np.arange(n_major)),
+                    np.sin(2.3 * np.arange(n_minor)),
+                )
+            ),
+            "minor": np.concatenate(
+                (
+                    np.cos(1.7 * np.arange(n_major)),
+                    minor_target + 0.03 * np.cos(np.arange(n_minor)),
+                )
+            ),
+            "noise": np.sin(0.91 * np.arange(n_major + n_minor)),
+        }
+    )
+    sample_weight = np.concatenate((np.ones(n_major), np.full(n_minor, 8.0)))
+    return WeightedContractData(X=X, y=y, sample_weight=sample_weight)
+
+
+@pytest.fixture(scope="module")
+def weighted_binary_data() -> WeightedContractData:
+    """Binary counterpart of the deterministic regime-shift fixture."""
+    n_major, n_minor = (12, 6)
+    n_samples = n_major + n_minor
+    y = np.resize(np.array([0, 1], dtype=np.int64), n_samples)
+    X = pd.DataFrame(
+        {
+            "major": np.concatenate(
+                (
+                    y[:n_major] + 0.08 * np.sin(1.7 * np.arange(n_major)),
+                    0.5 + 0.7 * np.sin(2.1 * np.arange(n_minor)),
+                )
+            ),
+            "minor": np.concatenate(
+                (
+                    0.5 + 0.7 * np.cos(1.3 * np.arange(n_major)),
+                    y[n_major:] + 0.08 * np.cos(1.7 * np.arange(n_minor)),
+                )
+            ),
+            "noise": np.sin(0.91 * np.arange(n_samples)),
+        }
+    )
+    sample_weight = np.concatenate((np.ones(n_major), np.full(n_minor, 12.0)))
+    return WeightedContractData(X=X, y=y, sample_weight=sample_weight)
+
+
+@pytest.mark.parametrize(
+    "selector,settings,binary",
+    [
+        (sift.select_mrmr, {"task": "regression", "estimator": "classic"}, False),
+        (sift.select_jmi, {"task": "regression", "estimator": "r2"}, False),
+        (sift.select_jmim, {"task": "regression", "estimator": "r2"}, False),
+        (sift.select_cefsplus, {}, False),
+        (sift.select_cefsplus_binary, {}, True),
+    ],
+)
+def test_fixed_k_sample_weight_changes_selected_feature(
+    selector, settings, binary, weighted_regression_data, weighted_binary_data
+):
+    data = weighted_binary_data if binary else weighted_regression_data
+    opts = dict(k=1, subsample=None, random_state=0, verbose=False, **settings)
+    assert (
+        selector(data.X, data.y, **opts)
+        == selector(data.X, data.y, sample_weight=np.ones(len(data.X)), **opts)
+        == ["major"]
+    )
+    assert selector(data.X, data.y, sample_weight=data.sample_weight, **opts) == ["minor"]
+
+
+def test_quantile_bin_matrix_indexed_matches_full():
+    rng = np.random.default_rng(1)
+    n, p = (128, 12)
+    X_full = rng.normal(size=(n, p)).astype(np.float64)
+    cand_idx = np.array([0, 3, 5, 9])
+    full = jmi.quantile_bin_matrix(X_full, 7)[:, cand_idx]
+    indexed = jmi.quantile_bin_matrix_indexed(X_full, cand_idx, 7)
+    np.testing.assert_array_equal(indexed, full)
+
+
+def test_binned_jmi_discrete_sparse_integer_labels_are_compacted():
+    rng = np.random.default_rng(2)
+    n = 120
+    selected = rng.normal(size=n)
+    candidates = rng.normal(size=(n, 3))
+    y_sparse = np.where(np.arange(n) % 3 == 0, 100, np.where(np.arange(n) % 3 == 1, 5, 0))
+    y_compact = np.unique(y_sparse, return_inverse=True)[1]
+    w = np.ones(n, dtype=np.float64)
+    sparse_scores = jmi.binned_joint_mi(
+        selected, candidates, y_sparse, w, n_bins=5, y_kind="discrete"
+    )
+    compact_scores = jmi.binned_joint_mi(
+        selected, candidates, y_compact, w, n_bins=5, y_kind="discrete"
+    )
+    np.testing.assert_allclose(sparse_scores, compact_scores)
+
+
+def test_classic_r2_selectors_are_invariant_to_tiny_feature_scale():
+    rng = np.random.default_rng(912)
+    signal = rng.normal(size=160)
+    noise = rng.normal(size=(160, 5))
+    X = pd.DataFrame(
+        np.column_stack([signal, noise]), columns=["signal", "n1", "n2", "n3", "n4", "n5"]
+    )
+    X_tiny = X.copy()
+    X_tiny["signal"] *= 1e-07
+    y = signal + rng.normal(scale=0.05, size=len(signal))
+    for selector in (select_mrmr, select_jmi, select_jmim):
+        kwargs = {"task": "regression", "estimator": "classic"}
+        if selector is not select_mrmr:
+            kwargs["estimator"] = "r2"
+        expected = selector(X, y, k=3, verbose=False, **kwargs)
+        actual = selector(X_tiny, y, k=3, verbose=False, **kwargs)
+        assert actual == expected
+
+
+def _duplicate_signal_cache():
+    rng = np.random.default_rng(123)
+    n = 80
+    signal = rng.normal(size=n)
+    X = pd.DataFrame({f"s{i}": signal for i in range(6)})
+    y = signal + rng.normal(size=n) * 0.01
+    return (X, y, build_cache(X, subsample=None, compute_Rxx=True))
+
+
+def test_cached_gaussian_methods_can_opt_into_corr_prune():
+    _, y, cache = _duplicate_signal_cache()
+    selected = select_cached(cache, y, k=4, method="jmi", top_m=6, corr_prune=0.95)
+    assert len(selected) == 1
+
+
+def _weighted_rank_gauss_1d_reference(x: np.ndarray, w: np.ndarray) -> np.ndarray:
+    mask = np.isfinite(x)
+    m = mask.sum()
+    if m <= 1:
+        return np.zeros_like(x, dtype=np.float32)
+    x_valid = x[mask]
+    w_valid = w[mask]
+    order = np.argsort(x_valid, kind="mergesort")
+    x_sorted = x_valid[order]
+    w_sorted = w_valid[order]
+    total = float(w_sorted.sum())
+    if not np.isfinite(total) or total <= 0.0:
+        return np.zeros_like(x, dtype=np.float32)
+    ranks = np.empty_like(w_sorted, dtype=np.float64)
+    cum_weight = 0.0
+    start = 0
+    while start < m:
+        stop = start + 1
+        while stop < m and x_sorted[stop] == x_sorted[start]:
+            stop += 1
+        block_weight = float(w_sorted[start:stop].sum())
+        ranks[start:stop] = cum_weight + 0.5 * block_weight
+        cum_weight += block_weight
+        start = stop
+    u = np.clip(ranks / total, 1e-06, 1 - 1e-06)
+    z = ndtri(u)
+    z_mean = np.dot(w_sorted, z) / total
+    z_centered = z - z_mean
+    z_var = np.dot(w_sorted, z_centered**2) / total
+    z_std = np.sqrt(z_var) if z_var > 1e-12 else 1.0
+    inv_order = np.argsort(order)
+    out = np.zeros_like(x, dtype=np.float32)
+    out[mask] = (z_centered / z_std)[inv_order].astype(np.float32)
+    return out
+
+
+def test_weighted_rank_gauss_matches_scalar_reference_for_continuous_and_ties():
+    rng = np.random.default_rng(123)
+    continuous = rng.normal(size=512)
+    tied = rng.choice(np.array([-2.0, -1.0, 0.0, 1.0, 3.0]), size=512)
+    tied[::23] = np.nan
+    weights = rng.lognormal(mean=0.0, sigma=0.6, size=512)
+    for x in (continuous, tied):
+        np.testing.assert_array_equal(
+            weighted_rank_gauss_1d(x, weights), _weighted_rank_gauss_1d_reference(x, weights)
+        )
+
+
+def test_weighted_rank_gauss_weighted_ties_are_row_order_invariant():
+    x = np.array([3, 1, 1, 2, 2, 2, 1, 3, 4, 4, 4, 2], dtype=np.float64)
+    w = np.array(
+        [1.0, 0.25, 3.0, 1.5, 0.5, 2.25, 4.0, 2.0, 0.75, 5.0, 1.25, 3.5], dtype=np.float64
+    )
+    row_id = np.arange(x.shape[0])
+    perm = np.array([10, 6, 3, 1, 7, 5, 0, 11, 2, 8, 4, 9])
+    baseline_by_row = weighted_rank_gauss_1d(x, w)
+    shuffled = weighted_rank_gauss_1d(x[perm], w[perm])
+    shuffled_by_row = np.empty_like(shuffled)
+    shuffled_by_row[row_id[perm]] = shuffled
+    np.testing.assert_allclose(shuffled_by_row, baseline_by_row)
+
+
+def test_weighted_corr_with_vector_blas_matches_numba_backend():
+    rng = np.random.default_rng(321)
+    Z = rng.normal(size=(512, 37)).astype(np.float32)
+    zy = rng.normal(size=512).astype(np.float32)
+    w = rng.lognormal(mean=0.0, sigma=0.4, size=512).astype(np.float32)
+    blas = weighted_corr_with_vector(Z, zy, w, backend="blas", batch_size=127)
+    numba = weighted_corr_with_vector(Z, zy, w, backend="numba")
+    np.testing.assert_allclose(blas, numba, atol=1e-05)
+
+
+def test_greedy_corr_prune_ties_keep_lowest_candidate_index():
+    candidates = np.arange(50, dtype=np.int64)
+    scores = np.ones(50, dtype=np.float64)
+    Rxx = np.eye(50, dtype=np.float64)
+    Rxx[0, :] = 1.0
+    Rxx[:, 0] = 1.0
+    keep = greedy_corr_prune(candidates, Rxx, scores, threshold=0.95)
+    np.testing.assert_array_equal(keep, np.array([0], dtype=np.int64))
+
+
+def test_ksg_jmi_allows_unweighted_selection():
+    rng = np.random.default_rng(321)
+    n, p = (35, 5)
+    X = rng.normal(size=(n, p))
+    y = X[:, 0] + rng.normal(size=n) * 0.1
+    selected = select_jmi(X, y, k=2, task="regression", estimator="ksg", top_m=4, verbose=False)
+    assert len(selected) <= 2
+
+
+@pytest.mark.parametrize("selector", [select_jmi, select_jmim])
+def test_ksg_public_selectors_reject_sample_weight(selector):
+    rng = np.random.default_rng(654)
+    n, p = (30, 5)
+    X = rng.normal(size=(n, p))
+    y = X[:, 0] + rng.normal(size=n) * 0.1
+    with pytest.raises(ValueError, match="ksg.*sample_weight"):
+        selector(
+            X,
+            y,
+            k=2,
+            task="regression",
+            estimator="ksg",
+            sample_weight=np.ones(n),
+            verbose=False,
+        )
+
+
+def test_weighted_quantile_edges_ignore_zero_weight_rows_and_degenerate_values():
+    values = np.array([0.0, 1.0, 2.0, 1000000000000.0])
+    weights = np.array([1.0, 1.0, 1.0, 0.0])
+    percentiles = np.array([0.0, 25.0, 50.0, 75.0, 100.0])
+    expected = np.percentile(values[:3], percentiles)
+    np.testing.assert_allclose(_weighted_percentile(values, percentiles, weights), expected)
+    np.testing.assert_array_equal(
+        _quantile_bin(values, 3, weights)[weights > 0], _quantile_bin(values[:3], 3)
+    )
+    np.testing.assert_array_equal(
+        _quantile_bin(np.array([1.0, 1.0, 999.0]), 4, np.array([2.0, 0.0, 0.0])),
+        np.zeros(3, dtype=np.int32),
+    )
+
+
+def test_weighted_percentile_is_scale_invariant_with_extreme_dynamic_range():
+    values = np.array(
+        [
+            0.64028182,
+            -0.61251719,
+            -0.21743198,
+            -1.09199879,
+            -0.53796814,
+            2.22423771,
+            0.84660054,
+            0.44437179,
+        ]
+    )
+    weights = np.array(
+        [
+            123839.336,
+            450.646384,
+            28738998900.0,
+            1022301.14,
+            6.95627844,
+            3.3385885e-06,
+            4.42515896,
+            355075.782,
+        ]
+    )
+    percentiles = np.linspace(0.0, 100.0, 21)
+    expected = _weighted_percentile(values, percentiles, weights)
+    actual = _weighted_percentile(values, percentiles, 1e-09 * weights)
+    np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
+    assert actual[0] == np.min(values)
+    assert actual[-1] == np.max(values)
+
+
+def test_weighted_percentile_avoids_integer_rank_overflow():
+    values = np.array([0.0, 1.0])
+    percentiles = np.array([0.0, 50.0, 100.0])
+    weights = np.array([float(2**63), 1.0])
+    result = _weighted_percentile(values, percentiles, weights)
+    assert np.isfinite(result).all()
+    np.testing.assert_array_equal(result, np.array([0.0, 0.0, 1.0]))
+
+
+def test_weighted_percentile_is_tie_safe_and_preserves_query_order():
+    values = np.array([2.0, 2.0, -2.0])
+    weights = np.array([1.0, 6.0, 6.0])
+    percentiles = np.array([75.0, 0.0, 50.0, 100.0, 25.0])
+    result = _weighted_percentile(values, percentiles, weights)
+    expected = np.percentile(np.repeat(values, weights.astype(np.int64)), percentiles)
+    np.testing.assert_allclose(result, expected, atol=1e-12, rtol=1e-12)
+    ordered = _weighted_percentile(values, np.sort(percentiles), weights)
+    assert np.all(np.diff(ordered) >= 0.0)
+
+
+def test_low_level_binned_jmi_scores_are_scale_invariant():
+    rng = np.random.default_rng(91)
+    X = rng.normal(size=(40, 6))
+    selected = X[:, 0]
+    y = rng.normal(size=40)
+    weights = 10.0 ** rng.uniform(-10.0, 10.0, size=40)
+    cand_idx = np.array([1, 3, 5])
+    direct = binned_joint_mi(selected, X[:, cand_idx], y, weights)
+    direct_scaled = binned_joint_mi(selected, X[:, cand_idx], y, 1e-09 * weights)
+    indexed = binned_joint_mi_indexed(X, cand_idx, selected, y, weights)
+    indexed_scaled = binned_joint_mi_indexed(X, cand_idx, selected, y, 1e-09 * weights)
+    X_binned = quantile_bin_matrix(X, 10, weights=weights)
+    s_binned = _quantile_bin(selected, 10, weights=weights)
+    y_binned = _quantile_bin(y, 10, weights=weights)
+    prebinned = binned_joint_mi_indexed_prebinned(
+        X_binned, cand_idx, s_binned, y_binned, weights, n_bins=10, n_y_bins=10
+    )
+    prebinned_scaled = binned_joint_mi_indexed_prebinned(
+        X_binned, cand_idx, s_binned, y_binned, 1e-09 * weights, n_bins=10, n_y_bins=10
+    )
+    for expected, actual in (
+        (direct, direct_scaled),
+        (indexed, indexed_scaled),
+        (prebinned, prebinned_scaled),
+    ):
+        np.testing.assert_allclose(actual, expected, atol=1e-14, rtol=0.0)
+
+
+@pytest.mark.parametrize("selector", [select_jmi, select_jmim])
+def test_public_binned_jmi_row_replication_adversarial_tie(selector):
+    X = np.array(
+        [
+            [2, 4, 3],
+            [5, 5, 2],
+            [5, 3, 1],
+            [0, 2, 4],
+            [6, 7, 6],
+            [3, 6, 0],
+            [6, 1, 3],
+            [2, 1, 4],
+        ],
+        dtype=np.float64,
+    )
+    y = np.array([6, 7, 4, 6, 6, 7, 2, 1], dtype=np.float64)
+    weights = np.array([1, 2, 1, 0, 3, 3, 2, 0])
+    row_idx = np.repeat(np.arange(len(X)), weights)
+    weighted = selector(
+        X,
+        y,
+        k=3,
+        task="regression",
+        estimator="binned",
+        sample_weight=weights,
+        subsample=None,
+        verbose=False,
+    )
+    replicated = selector(
+        X[row_idx],
+        y[row_idx],
+        k=3,
+        task="regression",
+        estimator="binned",
+        subsample=None,
+        verbose=False,
+    )
+    assert weighted == replicated
+
+
+def test_ks_classif_uses_weights():
+    rng = np.random.default_rng(0)
+    n = 200
+    x = rng.normal(size=n)
+    y = np.zeros(n, dtype=int)
+    y[:100] = 1
+    X = x.reshape(-1, 1)
+    w = np.ones(n, dtype=np.float64)
+    w[:10] = 100.0
+    X[:10, 0] = 5.0
+    s_unw = ks_classif(X, y, w=None)[0]
+    s_w = ks_classif(X, y, w=w)[0]
+    assert s_w > s_unw
+
+
+@pytest.mark.parametrize(
+    ("weights", "error_message"),
+    [(np.array([1.0, -1.0, 1.0]), "non-negative"), (np.array([1.0, np.nan, 1.0]), "finite")],
+)
+def test_ks_classif_invalid_weight_values(weights, error_message):
+    X = np.array([[0.0], [1.0], [2.0]])
+    y = np.array([0, 1, 0])
+    with pytest.raises(ValueError, match=error_message):
+        ks_classif(X, y, w=weights)
+
+
+def _regression_data(n: int = 160, p: int = 12):
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(n, p)), columns=[f"f{i}" for i in range(p)])
+    y = (
+        3.0 * X["f0"].to_numpy()
+        - 2.0 * X["f1"].to_numpy()
+        + 1.25 * X["f2"].to_numpy()
+        + 0.5 * X["f3"].to_numpy()
+        + rng.normal(scale=0.05, size=n)
+    )
+    return (X, y)
+
+
+@pytest.mark.parametrize("formula", ["quotient", "difference"])
+def test_classic_mrmr_backends_match_serial(formula):
+    X, y = _regression_data()
+    serial = select_mrmr(
+        X, y, k=5, task="regression", formula=formula, mrmr_backend="serial", verbose=False
+    )
+    blas = select_mrmr(
+        X, y, k=5, task="regression", formula=formula, mrmr_backend="blas", verbose=False
+    )
+    processes = select_mrmr(
+        X,
+        y,
+        k=5,
+        task="regression",
+        formula=formula,
+        n_jobs=2,
+        mrmr_backend="processes",
+        verbose=False,
+    )
+    assert blas == serial
+    assert processes == serial
+
+
+def test_classic_mrmr_weighted_process_and_blas_match_serial():
+    X, y = _regression_data()
+    sample_weight = np.linspace(0.5, 2.0, len(y))
+    kwargs = dict(k=5, task="regression", sample_weight=sample_weight, top_m=10, verbose=False)
+    serial = select_mrmr(X, y, mrmr_backend="serial", **kwargs)
+    blas = select_mrmr(X, y, mrmr_backend="blas", **kwargs)
+    processes = select_mrmr(X, y, n_jobs=2, mrmr_backend="processes", **kwargs)
+    assert blas == serial
+    assert processes == serial
+
+
+@pytest.mark.filterwarnings("ignore:Gaussian mRMR:UserWarning")
+def test_gaussian_mrmr_process_rank_transform_matches_serial():
+    X, y = _regression_data(n=120, p=10)
+    serial = select_mrmr(
+        X,
+        y,
+        k=4,
+        task="regression",
+        estimator="gaussian",
+        subsample=None,
+        top_m=8,
+        mrmr_backend="serial",
+        verbose=False,
+    )
+    processes = select_mrmr(
+        X,
+        y,
+        k=4,
+        task="regression",
+        estimator="gaussian",
+        subsample=None,
+        top_m=8,
+        n_jobs=2,
+        mrmr_backend="processes",
+        verbose=False,
+    )
+    assert processes == serial
+
+
+def test_mrmr_parallel_validation_errors():
+    X, y = _regression_data(n=40, p=5)
+    with pytest.raises(ValueError, match="n_jobs"):
+        select_mrmr(X, y, k=2, task="regression", n_jobs=0, verbose=False)
+    with pytest.raises(ValueError, match="mrmr_backend"):
+        select_mrmr(X, y, k=2, task="regression", mrmr_backend="bad", verbose=False)
+
+
+@pytest.mark.catboost
+def test_process_mrmr_after_catboost_import_smoke():
+    pytest.importorskip("catboost")
+    X, y = _regression_data(n=80, p=8)
+    selected = select_mrmr(
+        X, y, k=3, task="regression", n_jobs=2, mrmr_backend="processes", verbose=False
+    )
+    assert len(selected) == 3
+
+
+def test_arrow_duration_feature_columns_are_rejected_everywhere():
+    pytest.importorskip("pyarrow")
+    duration = pd.Series(
+        pd.to_timedelta(np.arange(4), unit="ns"), dtype=f"duration[{'ns'}][pyarrow]"
+    )
+    X = pd.DataFrame(
+        {"temporal": duration, "legitimate_numeric": np.arange(4, dtype=np.float64)}
+    )
+    y = np.arange(4, dtype=np.float64)
+    for call in (
+        lambda: validate_inputs(X, y, task="regression"),
+        lambda: build_cache(X, subsample=None),
+        lambda: BorutaSelector(max_iter=1, verbose=False).fit(X, y),
+        lambda: StabilitySelector(n_bootstrap=1, alpha=0.1, n_jobs=1, verbose=False).fit(X, y),
+    ):
+        with pytest.raises(ValueError, match="Datetime or timedelta"):
+            call()
+
+
+def test_greedy_corr_prune_matches_scalar_nan_semantics():
+    from sift.estimators.copula import greedy_corr_prune
+
+    R = np.array(
+        [
+            [1.0, 0.96, np.nan, 0.2],
+            [0.96, 1.0, 0.1, 0.2],
+            [np.nan, 0.1, 1.0, 0.97],
+            [0.2, 0.2, 0.97, 1.0],
+        ]
+    )
+    kept = greedy_corr_prune(np.arange(4), R, np.array([4.0, 3.0, 2.0, 1.0]), 0.95)
+    np.testing.assert_array_equal(kept, np.array([0, 2]))
+
+
+def test_build_cache_does_not_mutate_input():
+    from sift.estimators.copula import build_cache
+
+    X = np.array([[1.0, np.nan], [2.0, 3.0]], dtype=np.float64)
+    X_orig = X.copy()
+    _ = build_cache(X, subsample=None)
+    np.testing.assert_array_equal(X, X_orig)
+
+
+def test_cefsplus_loop_matches_dense_objective_and_is_blas_free():
+    """The partial-Cholesky CEFS+ loop reproduces the exact greedy log-det objective."""
+    from sift.selection.cefsplus import cefsplus_loop_with_objective
+
+    rng = np.random.default_rng(11)
+    n, m = (3000, 25)
+    X = rng.normal(size=(n, m))
+    X[:, 5] = 0.9 * X[:, 0] + 0.1 * X[:, 5]
+    y = X[:, 0] - X[:, 3] + rng.normal(size=n)
+    R = np.corrcoef(X.T)
+    r = np.array([np.corrcoef(X[:, j], y)[0, 1] for j in range(m)])
+    rel = -0.5 * np.log(1.0 - r**2)
+    selected, objective = cefsplus_loop_with_objective(R, r, 10, rel)
+    assert len(selected) == 10 and len(set(selected.tolist())) == 10
+    shrink = 1e-06
+    Rs = (1.0 - shrink) * R
+    np.fill_diagonal(Rs, 1.0)
+    rs = (1.0 - shrink) * r
+    for t in range(1, 11):
+        S = selected[:t]
+        A = Rs[np.ix_(S, S)]
+        Ay = np.block([[np.array([[1.0]]), rs[S][None, :]], [rs[S][:, None], A]])
+        dense = np.linalg.slogdet(A)[1] - np.linalg.slogdet(Ay)[1]
+        assert abs(dense - objective[t - 1]) < 1e-09
+    for t in range(1, 4):
+        S = list(selected[:t])
+        best = None
+        for j in range(m):
+            if j in S:
+                continue
+            Sj = S + [j]
+            A = Rs[np.ix_(Sj, Sj)]
+            Ay = np.block([[np.array([[1.0]]), rs[Sj][None, :]], [rs[Sj][:, None], A]])
+            val = np.linalg.slogdet(A)[1] - np.linalg.slogdet(Ay)[1]
+            if best is None or val > best[0] + 1e-12:
+                best = (val, j)
+        assert best[1] == selected[t]
+
+
+def test_ensure_weights_is_stable_for_representative_constant_rescalings():
+    from sift._preprocess import ensure_weights
+
+    rng = np.random.default_rng(1)
+    w = rng.uniform(0.5, 2.0, size=500)
+    base = ensure_weights(w, 500)
+    np.testing.assert_allclose(base.mean(), 1.0, rtol=0, atol=1e-15)
+    for scale in (10.0, 3.0, 0.001, 1234.5):
+        np.testing.assert_array_equal(ensure_weights(w * scale, 500), base)
+
+
+def test_f_classif_bounded_blocks_match_scalar_reference():
+    from sift.estimators.relevance import CLASSIFICATION_BLOCK_SIZE, f_classif
+
+    rng = np.random.default_rng(4321)
+    n = 90
+    p = CLASSIFICATION_BLOCK_SIZE + 19
+    n_classes = 7
+    X = rng.normal(size=(n, p))
+    y = rng.integers(0, n_classes, size=n).astype(np.float64)
+    y[:n_classes] = np.arange(n_classes)
+    w = rng.uniform(0.2, 2.0, size=n)
+    expected = np.empty(p)
+    class_weights = np.array([w[y == cls].sum() for cls in range(n_classes)])
+    w_sum = float(w.sum())
+    for j in range(p):
+        x_mean = float(np.dot(w, X[:, j]) / w_sum)
+        ss_between = 0.0
+        ss_within = 0.0
+        for cls in range(n_classes):
+            mask = y == cls
+            mean_cls = float(np.dot(w[mask], X[mask, j]) / class_weights[cls])
+            ss_between += class_weights[cls] * (mean_cls - x_mean) ** 2
+            centered = X[mask, j] - mean_cls
+            ss_within += float(np.dot(w[mask], centered * centered))
+        expected[j] = ss_between / (n_classes - 1) / (ss_within / (w_sum - n_classes))
+    actual = f_classif(X, y, w)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_cefsplus_callback_bridge_matches_compiled_core(contract_data):
+    opts = dict(k=3, return_objective=True, warn_noise_floor=False)
+    reference, objective = sift.select_cached(contract_data.cache, contract_data.y, **opts)
+    steps = []
+    names, measured = sift.select_cached(
+        contract_data.cache,
+        contract_data.y,
+        callback=lambda step, total, info: steps.append((step, total)),
+        **opts,
+    )
+    assert names == reference and steps == [(1, 3), (2, 3), (3, 3)]
+    np.testing.assert_array_equal(measured, objective)
+
+
+def test_serial_mrmr_callback_bridge_matches_compiled_core(contract_data):
+    opts = dict(k=3, task="regression", formula="difference", mrmr_backend="serial")
+    reference = sift.select_mrmr(contract_data.X, contract_data.y, **opts)
+    steps = []
+    result = sift.select_mrmr(
+        contract_data.X,
+        contract_data.y,
+        callback=lambda step, total, info: steps.append((step, total)),
+        **opts,
+    )
+    assert result == reference
+    assert steps == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_perfect_class_separator_does_not_truncate_mrmr_path():
+    rng = np.random.default_rng(8)
+    y = np.repeat([0, 1], 80)
+    X = pd.DataFrame(
+        {
+            "perfect": y.astype(float),
+            "signal": y + 0.2 * rng.normal(size=len(y)),
+            "noise": rng.normal(size=len(y)),
+        }
+    )
+    selected = select_mrmr(
+        X, y, k=2, task="classification", estimator="classic", subsample=None, verbose=False
+    )
+    assert selected[0] == "perfect"
+    assert len(selected) == 2
+
+
+def test_cefsplus_default_keeps_suppressor_pair_eligible():
+    rng = np.random.default_rng(200)
+    n, p = (1500, 5)
+    rho = 0.99
+    x0 = rng.normal(size=n)
+    x1 = rho * x0 + np.sqrt(1.0 - rho**2) * rng.normal(size=n)
+    X = pd.DataFrame(rng.normal(size=(n, p)), columns=[f"f{i}" for i in range(p)])
+    X["f0"] = x0
+    X["f1"] = x1
+    y = (x1 - x0) / np.sqrt(2.0 * (1.0 - rho))
+    y += 0.1 * rng.normal(size=n)
+    default = select_cefsplus(X, y, k=2, subsample=None, verbose=False)
+    pruned = select_cefsplus(X, y, k=2, corr_prune=0.95, subsample=None, verbose=False)
+    assert set(default) == {"f0", "f1"}
+    assert len({"f0", "f1"} & set(pruned)) == 1
+
+
+@pytest.mark.parametrize("task", ["regression", "classification"])
+def test_public_mrmr_rf_relevance_is_large_offset_invariant(task):
+    rng = np.random.default_rng(12)
+    X = rng.normal(size=(240, 5))
+    y = 1.5 * X[:, 0] + 0.2 * X[:, 1] + rng.normal(size=len(X)) * 0.1
+    if task == "classification":
+        y = (y > np.median(y)).astype(np.int64)
+    shifted = X.copy()
+    shifted[:, 0] += 10000000000.0
+    kwargs = dict(
+        k=2, task=task, estimator="classic", relevance="rf", subsample=None, verbose=False
+    )
+    assert select_mrmr(X, y, **kwargs) == select_mrmr(shifted, y, **kwargs)
+
+
+def test_sample_weight_length_mismatch_raises():
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(30, 4))
+    y = X[:, 0] + rng.normal(size=30) * 0.1
+    w_bad = np.ones(29)
+    try:
+        select_mrmr(
+            X,
+            y,
+            k=2,
+            task="regression",
+            sample_weight=w_bad,
+            relevance="f",
+            estimator="classic",
+            verbose=False,
+        )
+    except ValueError as exc:
+        assert "sample_weight" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError for mismatched sample_weight length.")
+
+
+def test_filter_selectors_reject_invalid_k():
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(40, 5))
+    y = X[:, 0] + rng.normal(size=40) * 0.1
+    with pytest.raises(ValueError, match="k must be >= 1"):
+        select_mrmr(X, y, k=0, task="regression", estimator="classic", verbose=False)
+    with pytest.raises(ValueError, match="k must be >= 1"):
+        select_jmi(X, y, k=-1, task="regression", estimator="r2", verbose=False)
+    with pytest.raises(ValueError, match="k must be >= 1"):
+        select_jmim(X, y, k=0, task="regression", estimator="r2", verbose=False)
+    with pytest.raises(ValueError, match="k must be >= 1"):
+        select_cefsplus(X, y, k=0, verbose=False)
+
+
+def test_binned_information_xor_and_redundant_bit():
+    a, b = np.tile(np.array([[0, 0], [0, 1], [1, 0], [1, 1]]), (8, 1)).T
+    target = a ^ b
+    score = binned_joint_mi(
+        a, np.column_stack([b, a]), target, np.ones(len(a)), n_bins=2, y_kind="discrete"
+    )
+    np.testing.assert_allclose(score, [np.log(2), 0], atol=1e-14)
+
+
+def test_ksg_information_matches_exhaustive_neighbor_counts():
+    rng = np.random.default_rng(123)
+    pair = rng.normal(size=(35, 2))
+    y = pair[:, 1] + 0.1 * rng.normal(size=35)
+    data = np.column_stack([pair, y])
+    z = (data - data.mean(axis=0)) / data.std(axis=0)
+    dp = cdist(z[:, :2], z[:, :2], metric="chebyshev")
+    dy = cdist(z[:, 2:], z[:, 2:], metric="chebyshev")
+    radius = np.sort(np.maximum(dp, dy), axis=1)[:, 3:4]
+    counts = digamma((dp < radius).sum(axis=1)) + digamma((dy < radius).sum(axis=1))
+    expected = digamma(3) + digamma(len(z)) - counts.mean()
+    assert expected > 0.3
+    actual = ksg_joint_mi(pair[:, 0], pair[:, 1:2], y, k=3)
+    np.testing.assert_allclose(actual, [expected], atol=1e-12)
+
+
+@pytest.mark.parametrize("selector,aggregate", [(select_jmi, sum), (select_jmim, min)])
+def test_weighted_joint_information_path_against_pairwise_least_squares(selector, aggregate):
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(70, 8))
+    y = X @ rng.normal(size=8) + rng.normal(size=len(X))
+    weight = np.linspace(0.3, 2.0, len(X))
+    total = np.dot(weight, (y - np.average(y, weights=weight)) ** 2)
+
+    def information(columns):
+        design = np.column_stack([np.ones(len(X)), X[:, columns]])
+        coef = np.linalg.lstsq(
+            design * np.sqrt(weight[:, None]), y * np.sqrt(weight), rcond=None
+        )[0]
+        return -0.5 * np.log(np.dot(weight, (y - design @ coef) ** 2) / total)
+
+    candidates = list(range(X.shape[1]))
+    selected = [max(candidates, key=lambda j: information([j]))]
+    while len(selected) < 5:
+        remaining = [j for j in candidates if j not in selected]
+        selected.append(
+            max(remaining, key=lambda j: aggregate((information([i, j]) for i in selected)))
+        )
+    actual = selector(X, y, k=5, estimator="r2", task="regression", sample_weight=weight)
+    assert actual == [f"x{j}" for j in selected]
+
+
+@pytest.mark.parametrize("formula", ["difference", "quotient"])
+def test_classic_mrmr_matches_scalar_weighted_redundancy_path(formula):
+    rng = np.random.default_rng(42)
+    X = rng.normal(size=(80, 8))
+    y = X @ rng.normal(size=X.shape[1]) + rng.normal(size=len(X))
+    w = np.linspace(0.3, 1.7, len(X))
+    cov = np.cov(np.column_stack([X, y]).T, aweights=w, ddof=0)
+    corr = cov / np.sqrt(np.outer(cov.diagonal(), cov.diagonal()))
+    r2 = corr[:-1, -1] ** 2
+    relevance = (len(y) - 2) * r2 / (1 - r2)
+    selected = [int(np.argmax(relevance))]
+    while len(selected) < 5:
+
+        def criterion(j):
+            redundancy = np.abs(corr[j, selected]).mean()
+            return (
+                relevance[j] / redundancy
+                if formula == "quotient"
+                else relevance[j] - redundancy
+            )
+
+        selected.append(max((j for j in range(X.shape[1]) if j not in selected), key=criterion))
+    actual = select_mrmr(
+        X,
+        y,
+        k=5,
+        estimator="classic",
+        task="regression",
+        sample_weight=w,
+        formula=formula,
+        mrmr_backend="serial",
+    )
+    assert actual == [f"x{j}" for j in selected]
+
+
+@pytest.mark.parametrize("backend", ["threads", "processes"])
+def test_copula_rank_backends_agree_with_serial_on_weighted_ties(backend):
+    from sift import build_cache
+
+    rng = np.random.default_rng(204)
+    X = rng.integers(0, 12, size=(140, 9)).astype(float)
+    weight = np.linspace(0.3, 1.9, len(X))
+    opts = dict(sample_weight=weight, compute_Rxx=True, subsample=None)
+    serial = build_cache(X, rank_backend="serial", n_jobs=1, **opts)
+    other = build_cache(X, rank_backend=backend, n_jobs=2, **opts)
+    np.testing.assert_array_equal(other.valid_cols, serial.valid_cols)
+    np.testing.assert_allclose(other.Z, serial.Z, rtol=0, atol=0)
+    np.testing.assert_allclose(other.Rxx, serial.Rxx, rtol=1e-06, atol=1e-07)
