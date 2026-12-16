@@ -6,6 +6,9 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+    # A draft runs nothing until it is marked ready. Closing or merging a pull request starts a run in the same
+    # concurrency group, which cancels that request's leftover runs; its jobs then skip.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 # One in-flight run per ref. Pull-request runs are superseded by newer pushes;
 # branch and manual runs are allowed to finish so their artifacts stay complete.
@@ -15,6 +18,7 @@ concurrency:
 
 jobs:
   wheel-smoke:
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -36,6 +40,7 @@ jobs:
           (cd "$smoke_dir" && "$smoke_dir/venv/bin/python" "$GITHUB_WORKSPACE/scripts/verify_wheel_install.py")
 
   test:
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
