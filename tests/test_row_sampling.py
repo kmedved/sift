@@ -88,6 +88,25 @@ def test_rejects_input_weight_column_instead_of_overwriting_it():
         sift.smart_sample(source, ["f0", "f1"], "y")
 
 
+def test_smart_sample_rejects_target_in_pilot_features():
+    with pytest.raises(ValueError, match="y_col='y'.*feature_cols"):
+        smart_sample(_frame(), ["f0", "y"], "y", method="residual")
+
+
+@pytest.mark.parametrize("task, target", [("regression", "_y"), ("classification", "_y_enc")])
+def test_smart_sampling_rejects_stability_target_collision(task, target):
+    rng = np.random.default_rng(8)
+    X = pd.DataFrame(rng.normal(size=(240, 2)), columns=["noise", "x"])
+    y = rng.normal(size=len(X)) if task == "regression" else rng.integers(2, size=len(X))
+    selector = sift.StabilitySelector(
+        task=task, use_smart_sampler=True, n_bootstrap=2, alpha=0.1, random_state=8
+    )
+    with pytest.raises(ValueError, match=f"y_col='{target}'.*feature_cols"):
+        selector.fit(X.rename(columns={"noise": target}), y)
+    selector.fit(X, y)
+    assert list(selector.feature_names_in_) == list(X.columns)
+
+
 def test_default_pilot_rejects_non_numeric_features_and_non_frames():
     with pytest.raises(TypeError, match="non-numeric: \\['label'\\]"):
         sift.smart_sample(_frame(), ["f0", "label"], "y", method="residual")

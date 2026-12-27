@@ -975,7 +975,7 @@ def smart_sample(
         Feature columns. With ``method="residual"`` they feed the pilot and,
         for the default pilot, must be numeric or boolean (NaN allowed).
     y_col : str
-        Target column.
+        Target column. Must not appear in ``feature_cols``.
     config : SmartSamplerConfig, optional
         Settings. If None, defaults plus keyword overrides are used.
     **kwargs
@@ -1018,7 +1018,13 @@ def smart_sample(
     if not isinstance(df, pd.DataFrame):
         raise TypeError("smart_sample requires a pandas DataFrame; use sample_rows for arrays.")
     feature_cols = list(feature_cols)
-    required = set(feature_cols) | {y_col}
+    required = set(feature_cols)
+    if y_col in required:
+        raise ValueError(
+            f"y_col={y_col!r} must not appear in feature_cols. "
+            "Rename or exclude the conflicting feature."
+        )
+    required.add(y_col)
     for col in (config.group_col, config.time_col, config.strata_col):
         if col:
             required.add(col)
