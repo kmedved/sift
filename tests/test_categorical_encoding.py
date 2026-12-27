@@ -714,6 +714,20 @@ def test_known_ordinal_and_frequency_mappings():
     assert freq.transform(X)["city"].to_numpy()[1] == pytest.approx(3.0 / total)
 
 
+def test_string_and_mixed_columns_agree_on_tied_positive_mass():
+    values = ["a", "a\0b", None, "a", np.nan]
+    X = pd.DataFrame({"strings": values + ["unused"], "mixed": values + [1]}, dtype=object)
+    for method in ("ordinal", "frequency"):
+        enc = UnsupervisedCatEncoder(list(X), method=method)
+        out = enc.fit_transform(X, sample_weight=[0, 2, 1, 2, 1, 0])
+        spec = enc.vocabulary_["strings"]
+        assert spec == enc.vocabulary_["mixed"]
+        assert list(spec["mass"]) == [("str", "a\0b"), ("missing",), ("str", "a")]
+        np.testing.assert_array_equal(out["strings"], out["mixed"])
+        scored = enc.transform(X.dropna())
+        np.testing.assert_array_equal(scored["strings"], scored["mixed"])
+
+
 def test_zero_weight_rescaling_and_replication_equivalence():
     X = pd.DataFrame({"city": ["NY", "LA", "CHI", "NY"], "x0": [1.0, 2.0, 3.0, 4.0]})
     w = np.array([2.0, 0.0, 1.0, 1.0])
