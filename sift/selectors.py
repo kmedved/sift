@@ -2277,7 +2277,8 @@ class CEFSPlusSelector(_BaseSelector):
         Absolute copula-correlation threshold for dropping duplicate-looking
         candidates. ``None`` prunes nothing and therefore preserves possible
         suppressor pairs; a float in ``(0, 1]`` such as ``0.95`` opts into
-        duplicate-oriented pruning.
+        duplicate-oriented pruning, with pruned slots refilled from the next
+        most relevant candidates up to ``top_m``.
     cat_features : list of str or None, default=None
         Categorical column names to encode. ``None`` auto-detects ``object``,
         ``category`` and ``string`` DataFrame columns. Unused when
