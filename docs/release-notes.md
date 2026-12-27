@@ -1,5 +1,62 @@
 # Release Notes
 
+## Unreleased
+
+### Added
+
+- **Entity-level resampling.** `Stabilized(resample="groups")` and
+  `StabilitySelector(resample="groups")` draw whole groups (half of them by
+  default) instead of rows, so columns that are constant within an entity no
+  longer look stable on panel data. It requires `groups` at `fit`. The
+  defaults are unchanged. (#123)
+
+### Changed
+
+These change default results for the calls they name.
+
+- **Binned JMI/JMIM scores are bias-corrected.** `estimator="binned"`, which is
+  the classification default, now applies a Miller–Madow correction, so
+  continuous noise no longer outranks weak binary features. Scores and some
+  selections will change. (#124)
+- **CEFS+ `k="auto"` is cluster-robust when `groups` is supplied.** Each path
+  gain is divided by its per-step cluster design effect, so repeated rows in a
+  panel do not count as independent evidence. Grouped calls may select fewer
+  features. Pass `AutoKConfig(n_eff_mode="kish")` to restore row-level sizing.
+  Ungrouped calls are unchanged. (#129)
+- **A float `corr_prune` refills pruned slots.** They are filled from the next
+  most relevant features, so the candidate panel keeps up to `top_m` mutually
+  distinct candidates instead of collapsing on collinear feature families
+  (previously 13 of 40 requested features on a 100-family rolling-window
+  panel). The default (`corr_prune=None`) is unchanged. (#122)
+
+### Fixed
+
+- `catboost_select`, `catboost_regression` and `catboost_classif` now raise
+  `ValueError` for datetime and timedelta feature columns, as the other
+  selectors do. CatBoost 1.2.10 accepts these columns, so raw timestamps could
+  previously be selected. (#130)
+- `within="two_way"` is now exact on weakly connected panels that previously
+  stopped at the 200-pass cap. It solves entity and time effects directly when
+  the smaller dimension has at most 4096 levels, which is also much faster on
+  unbalanced weighted panels. (#128)
+
+### Performance
+
+- **Gaussian-path rank transform.** Columns of 16,384 or more rows now sort
+  with a compiled radix argsort, making `build_cache` about 3× faster at
+  50,000 × 1,000 and `select_cefsplus` / `select_fdr` 2× or more faster at
+  20,000 × 100. The transformed values are bitwise identical for unweighted
+  data and for tie-free columns. Weighted columns with ties now follow
+  stable-sort order, which moves about one float32 score in 10^8 by one ULP.
+  (#125)
+- **Knockoff draws.** `select_fdr` draws knockoff–target correlations directly
+  instead of materializing each knockoff matrix, making draws about 2.5–6×
+  faster at 50,000 rows and lowering peak memory. Seeded results are unchanged
+  up to float32 rounding. (#126)
+- **Binary CEFS+.** `select_cefsplus_binary` with `refit_every=1` no longer
+  allocates candidate-sized temporaries at each step and is about 4× faster at
+  50,000 × 1,000, with unchanged selections. (#127)
+
 ## 2.1.0 (2026-11-18)
 
 ### Added
