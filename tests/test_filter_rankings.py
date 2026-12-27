@@ -735,6 +735,21 @@ def test_f_classif_bounded_blocks_match_scalar_reference():
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_f_classif_ignores_zero_weight_class(cached):
+    X = np.arange(5.0)[:, None]
+    y = np.array([0, 0, 1, 1, -1])
+    w = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    options = {"sample_weight": w, "subsample": None}
+    if cached:
+        options = {"cache": sift.build_classic_cache(X, **options)}
+    result = select_mrmr(
+        X, y, k=1, task="classification", estimator="classic", verbose=False,
+        return_result=True, **options,
+    )
+    assert result.get_feature_ranking()["relevance"].item() == 8.0
+
+
 @pytest.mark.parametrize("offset,weighted", [(1.7e9, False), (1e8, True)])
 def test_f_classif_large_offset_noise_does_not_outrank_signal(offset, weighted):
     rng = np.random.default_rng(9)

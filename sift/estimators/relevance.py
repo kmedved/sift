@@ -152,11 +152,14 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
         class_weights[c_idx] += w[i]
         w_sum += w[i]
 
+    # Labels are encoded before zero-weight rows are dropped, so codes can have gaps.
+    active_classes = np.flatnonzero(class_weights > 0.0)
+    df_between = active_classes.size - 1
+    df_within = w_sum - active_classes.size
+    if df_between <= 0 or df_within <= 0:
+        return np.zeros(p, dtype=np.float64)
+
     scores = np.empty(p, dtype=np.float64)
-
-    df_between = n_classes - 1
-    df_within = w_sum - n_classes
-
     # Both row passes use O(n_classes * block_size) scratch space.
     for start in range(0, p, CLASSIFICATION_BLOCK_SIZE):
         stop = min(start + CLASSIFICATION_BLOCK_SIZE, p)
@@ -165,6 +168,8 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
         class_means = np.zeros((n_classes, width), dtype=np.float64)
         for i in range(n):
             wi = w[i]
+            if wi <= 0.0:
+                continue
             c_idx = int(y[i])
             ref = class_origin[c_idx]
             for local_j in range(width):
@@ -177,10 +182,8 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
         for local_j in range(width):
             j = start + local_j
             x_mean_j = x_mean[local_j] / w_sum
-            for c_idx in range(n_classes):
+            for c_idx in active_classes:
                 w_c = class_weights[c_idx]
-                if w_c < 1e-12:
-                    continue
                 class_means[c_idx, local_j] /= w_c
                 # Express the class mean relative to the same origin as x_mean.
                 ref = class_origin[c_idx]
@@ -190,11 +193,11 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
         # Sum squared residuals directly to avoid subtracting large raw moments.
         within = np.zeros(width, dtype=np.float64)
         for i in range(n):
-            c_idx = int(y[i])
-            if class_weights[c_idx] < 1e-12:
-                continue
-            ref = class_origin[c_idx]
             wi = w[i]
+            if wi <= 0.0:
+                continue
+            c_idx = int(y[i])
+            ref = class_origin[c_idx]
             for local_j in range(width):
                 j = start + local_j
                 residual = (X[i, j] - X[ref, j]) - class_means[c_idx, local_j]
@@ -204,9 +207,7 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
             j = start + local_j
             ss_between = between[local_j]
             ss_within = within[local_j]
-            if df_within <= 0 or df_between <= 0:
-                scores[j] = 0.0
-            elif ss_within <= 0.0:
+            if ss_within <= 0.0:
                 scores[j] = (
                     1.0 / np.finfo(np.float64).eps
                     if ss_between > 0.0
