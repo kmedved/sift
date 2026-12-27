@@ -57,6 +57,11 @@ def _neg_mae(model, X: np.ndarray | None, y: np.ndarray, w: np.ndarray) -> float
 
 def _r2(model, X: np.ndarray | None, y: np.ndarray, w: np.ndarray) -> float:
     y_true, y_pred, sample_weight = _as_arrays(y, model.predict(X), w)
+    # A weighted mean can round away from an exactly constant target.
+    positive = sample_weight > 0
+    y_pos = y_true[positive]
+    if y_pos.size and np.all(y_pos == y_pos[0]):
+        return float(np.all(y_pred[positive] == y_pos))
     y_mean = np.average(y_true, weights=sample_weight)
     ss_res = np.average((y_true - y_pred) ** 2, weights=sample_weight)
     ss_tot = np.average((y_true - y_mean) ** 2, weights=sample_weight)

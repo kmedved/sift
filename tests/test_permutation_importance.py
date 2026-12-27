@@ -486,6 +486,15 @@ def test_r2_constant_on_positive_weight_rows(prediction, expected):
     assert get_scoring("r2")(model, None, y, w) == expected
 
 
+@pytest.mark.parametrize("value", [0.1, 0.3, 1e-7])
+def test_weighted_r2_constant_decimal_target(value):
+    y = np.full(3, value)
+    w = np.array([1.0, 2.0, 0.0])
+    score = get_scoring("r2")
+    assert score(_PredictOnlyModel([0.0, 1.0, 2.0]), None, y, w) == 0.0
+    assert score(_PredictOnlyModel(y), None, y, w) == 1.0
+
+
 def test_scoring_registry_neg_logloss_uses_probabilities():
     y = np.array([0, 0, 1, 1])
     X = np.zeros((4, 2))
