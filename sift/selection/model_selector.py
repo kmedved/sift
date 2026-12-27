@@ -1577,9 +1577,15 @@ class ModelSelector(SelectorMixin, BaseEstimator):
 
     def _feature_importance(self, X, y, *, columns: np.ndarray, sample_weight) -> np.ndarray:
         X_sub = _column_take(X, columns)
+        kind = self.importance
+        if kind == "permutation" and sample_weight is not None and np.any(sample_weight == 0):
+            # Scoring weights cannot undo values shuffled into positive-weight rows.
+            keep = np.flatnonzero(sample_weight > 0)
+            X_sub = _row_take(X_sub, keep)
+            y = _row_take(y, keep)
+            sample_weight = sample_weight[keep]
         est = clone(self.estimator)
         self._fit_estimator(est, X_sub, y, sample_weight=sample_weight)
-        kind = self.importance
         if callable(kind):
             values = np.asarray(kind(est), dtype=np.float64).reshape(-1)
             if values.size != columns.size:
