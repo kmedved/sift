@@ -329,6 +329,11 @@ class _GuardedTargetFactor:
         z = solve_triangular(self.chol, c_arr, lower=True, check_finite=False)
         return float(z @ z)
 
+    def quadratics(self, C: np.ndarray) -> np.ndarray:
+        """One squared norm per candidate, with all right-hand sides solved together."""
+        z = solve_triangular(self.chol, C.T, lower=True, check_finite=False)
+        return np.einsum("ij,ij->j", z, z)
+
     def inverse_middle(self, c_block: np.ndarray) -> np.ndarray:
         c_arr = np.asarray(c_block, dtype=np.float64)
         z = solve_triangular(self.chol, c_arr.T, lower=True, check_finite=False)
@@ -394,18 +399,15 @@ def _apply_column(
     """Rank-1 residual update; returns the target-side vector ``u``."""
     sq = np.sqrt(max(float(s1), eps))
     u = C_res[j] / sq
-    m = int(C_res.shape[0])
-    for i in range(m):
-        if not remaining[i] or i == j:
-            continue
-        acc = float(R[i, j]) * scale
-        for a in range(t):
-            acc -= float(L[i, a]) * float(L[j, a])
-        lij = acc / sq
-        L[i, t] = lij
-        d[i] -= lij * lij
-        C_res[i] -= lij * u
     remaining[j] = False
+    live = np.flatnonzero(remaining)
+    acc = np.asarray(R[live, j], dtype=np.float64) * scale
+    if t:
+        acc -= L[live, :t] @ L[j, :t]
+    lij = acc / sq
+    L[live, t] = lij
+    d[live] -= lij * lij
+    C_res[live] -= lij[:, None] * u
     return u
 
 
@@ -446,7 +448,8 @@ def cefsplus_multi_loop(
     )
     for j in forced_arr:
         remaining[int(j)] = True
-    L = np.zeros((m, m), dtype=np.float64)
+    path_width = min(len(forced_arr) + k, np.count_nonzero(remaining))
+    L = np.zeros((m, path_width), dtype=np.float64)
     d = np.ones(m, dtype=np.float64)
     C_res = scale * C_arr
     t = 0
@@ -497,15 +500,16 @@ def cefsplus_multi_loop(
         if t == 0:
             j = int(live[int(np.argmax(tie_break_rel[live]))])
         else:
+            quad = factor.quadratics(C_res[live])
+            s1 = np.maximum(d[live], eps)
+            s2 = np.maximum(s1 - quad, eps)
+            scores = np.log(s1) - np.log(s2)
             best_j = -1
             best_score = -np.inf
             best_rel = -np.inf
-            for jj in live.tolist():
-                quad = factor.quadratic(C_res[jj])
-                s1 = max(float(d[jj]), eps)
-                s2 = max(s1 - quad, eps)
-                sc = float(np.log(s1) - np.log(s2))
-                rel = float(tie_break_rel[jj])
+            for jj, sc, rel in zip(
+                live.tolist(), scores.tolist(), tie_break_rel[live].tolist()
+            ):
                 better = best_j < 0 or sc > best_score + 1e-12
                 if not better and abs(sc - best_score) <= 1e-12:
                     if rel > best_rel + 1e-15 or (
@@ -574,7 +578,12 @@ def cefsplus_block_loop_multi(
     forced = [int(i) for i in forced_blocks]
     for idx in forced:
         remaining_blocks[idx] = False
-    L = np.zeros((m, m), dtype=np.float64)
+    # Each discovery can consume a whole block of Cholesky columns.
+    widths = sorted(
+        (len(block_members[i]) for i in np.flatnonzero(remaining_blocks)), reverse=True
+    )
+    path_width = sum(len(block_members[i]) for i in forced) + sum(widths[: int(k)])
+    L = np.zeros((m, min(m, path_width)), dtype=np.float64)
     d = np.ones(m, dtype=np.float64)
     C_res = scale * C_arr
     t = 0
