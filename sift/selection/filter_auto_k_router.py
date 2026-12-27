@@ -95,22 +95,24 @@ def _auto_route_config(config: AutoKConfig, facts: dict) -> tuple[AutoKConfig, s
             min_k=0,
         )
         reason = "p_valid_exceeds_kish_n_eff"
-    elif facts["weight_skew_ratio"] < 0.8 and int(facts.get("n_targets", 1)) < 2:
-        routed = replace(
-            config,
-            k_method="perm_gap",
-            min_k=0,
-            perm_null="auto",
-        )
-        reason = "heavy_weight_skew"
     elif facts["weight_skew_ratio"] < 0.8:
-        routed = replace(
-            config,
-            k_method="penalized_objective",
-            objective_penalty="ebic",
-            min_k=0,
-        )
-        reason = "heavy_weight_skew_multi_target_ebic"
+        multi_target = int(facts.get("n_targets", 1)) >= 2
+        # perm_gap cannot apply the requested cluster design effects.
+        if multi_target or config.n_eff_mode == "cluster":
+            routed = replace(
+                config,
+                k_method="penalized_objective",
+                objective_penalty="ebic",
+                min_k=0,
+            )
+            reason = (
+                "heavy_weight_skew_multi_target_ebic"
+                if multi_target
+                else "heavy_weight_skew_cluster_ebic"
+            )
+        else:
+            routed = replace(config, k_method="perm_gap", min_k=0, perm_null="auto")
+            reason = "heavy_weight_skew"
     else:
         routed = replace(
             config,
