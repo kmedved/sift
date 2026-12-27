@@ -337,6 +337,15 @@ def select_binary_evaluate(
         eval_base = remapped["base_features"]
         eval_prefix = remapped["prefix_sizes"]
         eval_max_levels = remapped["onehot_max_levels"]
+    encoding_weight = auto_k_module._ENCODING_WEIGHT_INHERIT
+    if cat_encoding == "target_cv" and problem.target_balance is not None:
+        encoding_weight = problem.target_balance.take(run.row_idx)
+    elif cat_encoding in {"ordinal", "frequency"}:
+        encoding_weight = (
+            None
+            if problem.encoding_sample_weight is None
+            else problem.encoding_sample_weight[run.row_idx]
+        )
     best_k, selected_features, auto_diag = auto_k_module.select_k_auto(
         eval_frame,
         eval_y,
@@ -359,13 +368,7 @@ def select_binary_evaluate(
             )
             else None
         ),
-        encoding_sample_weight=(
-            None
-            if problem.encoding_sample_weight is None
-            else np.asarray(problem.encoding_sample_weight)[run.row_idx]
-        )
-        if cat_encoding in {"ordinal", "frequency"}
-        else auto_k_module._ENCODING_WEIGHT_INHERIT,
+        encoding_sample_weight=encoding_weight,
         loo_smoothing=options.loo_smoothing,
         loo_clip_min=options.loo_clip_min,
         loo_clip_max=options.loo_clip_max,

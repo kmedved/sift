@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -759,6 +760,30 @@ def target_cv_n_splits(
     return effective
 
 
+@dataclass(frozen=True)
+class BalancedBinaryWeights:
+    """Row weights before class balancing, sliced with each encoding fold."""
+
+    sample_weight: np.ndarray | None
+
+    def take(self, rows) -> BalancedBinaryWeights:
+        if self.sample_weight is None:
+            return self
+        return BalancedBinaryWeights(np.asarray(self.sample_weight).reshape(-1)[rows])
+
+    def resolve(self, y01: np.ndarray) -> np.ndarray:
+        w = ensure_weights(self.sample_weight, len(y01), normalize=False)
+        total = float(np.sum(w))
+        multipliers = np.ones(len(y01), dtype=np.float64)
+        for cls in (0.0, 1.0):
+            mask = y01 == cls
+            cls_total = float(np.sum(w[mask]))
+            if cls_total <= 0.0:
+                raise ValueError("Each binary class must have positive effective weight")
+            multipliers[mask] = total / (2.0 * cls_total)
+        return ensure_weights(w * multipliers, len(y01), normalize=True)
+
+
 class TargetCVEncoder(TransformerMixin, BaseEstimator):
     """Cross-fitted, prior-centered target encoder with DataFrame output.
 
@@ -1283,6 +1308,8 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
         sample_weight=None,
         groups=None,
         time=None,
+        *,
+        balance: BalancedBinaryWeights | None = None,
     ) -> pd.DataFrame:
         self._validate_frame(X)
         y_arr = np.asarray(y).reshape(-1)
@@ -1306,7 +1333,13 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
             )
         smooth = self._validate_smoothing()
         y_values, target_kind = self._target_values(y_arr)
-        raw_weights = ensure_weights(sample_weight, len(X), normalize=False)
+        selection_weights = ensure_weights(sample_weight, len(X), normalize=False)
+        # The encoder's active rows and class counts must both come from
+        # weights that have not been adjusted using held-out labels.
+        raw_weights = (
+            selection_weights if balance is None
+            else ensure_weights(balance.sample_weight, len(X), normalize=False)
+        )
         active = raw_weights > 0.0
         # Centered effects, so a row no fold could encode stays at the neutral
         # zero effect instead of carrying a fold-identifying prior.
@@ -1336,10 +1369,18 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
             warmup = np.empty(0, dtype=np.int64)
 
         for train_idx, valid_idx in splits:
+            train_y = y_values[train_idx]
+            if balance is not None:
+                if train_y.min() == train_y.max():
+                    # A single-class history has zero centered effects.
+                    continue
+                train_weight = balance.take(train_idx).resolve(train_y)
+            else:
+                train_weight = raw_weights[train_idx]
             mappings, _ = self._fit_custom_maps(
                 X.iloc[train_idx],
-                y_values[train_idx],
-                raw_weights[train_idx],
+                train_y,
+                train_weight,
                 smooth,
             )
             fold_values = self._apply_custom_maps(X.iloc[valid_idx], mappings)
@@ -1347,7 +1388,7 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
                 dtype=np.float64,
             )
 
-        effective_weights = raw_weights.copy()
+        effective_weights = selection_weights.copy()
         if time is not None and self.target_prior is None:
             effective_weights[warmup] = 0.0
         if not bool(np.any(effective_weights > 0.0)):
@@ -1361,6 +1402,10 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
         )
         self.warmup_mask_ = np.ones(len(X), dtype=bool)
         self.warmup_mask_[warmup] = False
+        # In prefix evaluation this fit covers just the outer training
+        # partition, while the scoring weights came from the whole path.
+        if balance is not None and y_values.min() != y_values.max():
+            raw_weights = balance.resolve(y_values)
         self.category_maps_, self.global_prior_ = self._fit_custom_maps(
             X,
             y_values,

@@ -13,6 +13,7 @@ from sklearn.model_selection import GroupKFold
 
 from sift._metadata import resolve_row_metadata
 from sift._preprocess import (
+    BalancedBinaryWeights,
     LeaveOneOutLogitEncoder,
     TargetCVEncoder,
     category_encoders_input,
@@ -204,6 +205,7 @@ def _evaluate_prefix_split(
     groups: Optional[np.ndarray],
     time: Optional[np.ndarray],
     encoding_weight_arr: Optional[np.ndarray],
+    target_balance: BalancedBinaryWeights | None = None,
     within: str | None = None,
     within_tally=None,
 ) -> dict:
@@ -283,6 +285,8 @@ def _evaluate_prefix_split(
         if sample_weight_supplied:
             assert encoding_weight_arr is not None
             encoder_kwargs["sample_weight"] = encoding_weight_arr[train_idx]
+        if target_balance is not None:
+            encoder_kwargs["balance"] = target_balance.take(train_idx)
         if groups is not None:
             encoder_kwargs["groups"] = groups[train_idx]
         if time is not None:
@@ -769,6 +773,11 @@ def select_k_auto(
         "groups": groups,
         "time": time,
         "encoding_weight_arr": encoding_weight_arr,
+        "target_balance": (
+            encoding_sample_weight
+            if isinstance(encoding_sample_weight, BalancedBinaryWeights)
+            else None
+        ),
         "within": within,
         "within_tally": within_tally,
     }

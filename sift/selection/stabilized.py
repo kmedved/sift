@@ -1061,6 +1061,15 @@ class Stabilized(SelectorMixin, BaseEstimator):
             kwargs["sample_weight"] = sample_weight
         if groups is not None and _base_consumes_row_context(selector, "groups"):
             kwargs["groups"] = groups
+        elif (
+            groups is not None
+            and self.resample == "groups"
+            and _is_sift_fixed_k_filter(selector)
+            and getattr(selector, "cat_encoding", None) == "target_cv"
+        ):
+            # Only the encoder uses the draw's groups. The fixed-k filter
+            # itself rejects public groups metadata.
+            kwargs["encoding_groups"] = groups
         if time is not None and _base_consumes_row_context(selector, "time"):
             kwargs["time"] = time
         if (
@@ -1276,10 +1285,6 @@ class Stabilized(SelectorMixin, BaseEstimator):
             y_i = _row_take(y, idx)
             g_i = _row_take(groups, idx) if self._fit_used_groups_ else None
             t_i = _row_take(time, idx) if self._fit_used_time_ else None
-            if not _base_consumes_row_context(self.selector, "groups"):
-                g_i = None
-            if not _base_consumes_row_context(self.selector, "time"):
-                t_i = None
             fitted = clone(self.selector)
             if unset_seed_names:
                 seeds = np.random.SeedSequence(

@@ -15,6 +15,7 @@ from threadpoolctl import threadpool_limits
 from sift._metadata import resolve_row_metadata
 from sift._progress import ProgressCallback
 from sift._preprocess import (
+    BalancedBinaryWeights,
     CatEncoding,
     EstimatorJMI,
     EstimatorMRMR,
@@ -161,6 +162,7 @@ class FilterRequest:
     callback: ProgressCallback | None = None
     encoding_sample_weight: np.ndarray | None = None
     encoding_weight_explicit: bool = False
+    target_balance: BalancedBinaryWeights | None = None
 
 
 @dataclass(frozen=True)
@@ -2695,6 +2697,7 @@ def _select_brier_delegate(request: FilterRequest) -> list[str] | FilterSelectio
             request.sample_weight if explicit_unsupervised else None
         ),
         encoding_weight_explicit=explicit_unsupervised,
+        target_balance=problem.target_balance if cat_encoding_eff == "target_cv" else None,
         selector_kwargs=gauss_kwargs,
     )
     result = _select_filter(CEFSPLUS_SPEC, delegated)

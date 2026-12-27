@@ -188,6 +188,40 @@ def test_target_cv_auto_smoothing_binary_route_accepts_balanced_class_weight():
     assert list(selector.get_feature_names_out()) == ["category"]
 
 
+def test_balanced_target_cv_uses_only_past_class_counts():
+    time = np.repeat(np.arange(1, 6), 20)
+    X = pd.DataFrame({"category": np.tile(np.repeat(["a", "b"], 10), 5)})
+    y = np.tile([1] + [0] * 9 + [1] * 7 + [0] * 3, 5)
+    config = dict(k_method="evaluate", strategy="time_holdout", min_k=1, max_k=1)
+    options = dict(k="auto", cat_encoding="target_cv", class_weight="balanced")
+    selector = sift.CEFSPlusBinarySelector(
+        **options, auto_k_config=AutoKConfig(**config, auto_k_mode="nested")
+    )
+    y[time == 5] = 0
+    before = selector.fit_transform(X, y, time=time)
+    y[time == 5] = 1
+    after = selector.fit_transform(X, y, time=time)
+    np.testing.assert_allclose(before, after, rtol=0, atol=1e-12)
+
+    # Timestamp 1 has eight positives and twelve negatives. Balance those
+    # rows alone for the map applied at timestamp 2.
+    history = TargetCVEncoder(["category"]).fit(
+        X.iloc[:20], y[:20], sample_weight=np.where(y[:20], 10 / 8, 10 / 12)
+    )
+    np.testing.assert_allclose(after.iloc[20:40], history.transform(X.iloc[20:40]))
+
+    # The functional path scores the same training matrix with the original
+    # full-data class weights, excluding the first timestamp.
+    result = sift.select_cefsplus_binary(
+        X, y, time=time, **options, auto_k_config=AutoKConfig(**config), return_result=True
+    )
+    reference = sift.select_cefsplus_binary(
+        after, y, k=1, sample_weight=selector.categorical_encoder_.effective_sample_weight_,
+        return_result=True,
+    )
+    np.testing.assert_allclose(result.ranking_["score"], reference.ranking_["score"])
+
+
 def test_target_cv_auto_smoothing_still_rejects_a_massless_fit():
     """The one genuinely undefined case: no positive weight mass."""
     X, y = _regression_categorical_data(1710)
