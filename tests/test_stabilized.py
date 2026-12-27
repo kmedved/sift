@@ -356,6 +356,65 @@ def test_fixed_k_base_rejects_unused_groups_and_blocks_require_both():
     assert fitted.selection_frequencies_.dtype == np.float64
 
 
+class RowRecorder(SelectorMixin, BaseEstimator):
+    """Record the row ids (column 0) and targets of every fit."""
+
+    fits = []
+
+    def fit(self, X, y=None):
+        values = np.asarray(X)
+        self.n_features_in_ = values.shape[1]
+        type(self).fits.append((values[:, 0].astype(int), np.asarray(y)))
+        self.support_ = np.ones(self.n_features_in_, dtype=bool)
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
+
+def test_group_resampling_draws_whole_groups_and_keeps_both_classes():
+    groups = np.repeat(np.arange(12), [2, 9, 4, 6, 3, 8, 5, 7, 1, 6, 4, 5])
+    n = groups.size
+    X = np.column_stack([np.arange(n), np.zeros(n)])
+    y = (groups < 3).astype(int)  # the positive class lives in 3 of 12 groups
+
+    def fit(**options):
+        RowRecorder.fits = []
+        fitted = Stabilized(
+            RowRecorder(), n_resamples=40, resample="groups", verbose=False, **options
+        ).fit(X, y, groups=groups)
+        return fitted, list(RowRecorder.fits)
+
+    fitted, fits = fit(random_state=0)
+    assert len(fits) == 40
+    for rows, targets in fits:
+        kept = np.unique(groups[rows])
+        assert len(kept) == 6  # default sample_frac=0.5 of 12 groups
+        np.testing.assert_array_equal(rows, np.flatnonzero(np.isin(groups, kept)))
+        assert set(targets) == {0, 1}
+    assert len({tuple(np.unique(groups[rows])) for rows, _ in fits}) > 1
+    assert fitted._fit_used_groups_ is True
+    metadata = fitted.result_view_.metadata
+    assert metadata["resample"] == "groups"
+    assert metadata["configured_options"]["resample"] == "groups"
+
+    _, again = fit(random_state=0)
+    for (rows, _), (rows_again, _) in zip(fits, again):
+        np.testing.assert_array_equal(rows, rows_again)
+
+    _, quarter = fit(random_state=0, sample_frac=0.25)
+    assert {len(np.unique(groups[rows])) for rows, _ in quarter} == {3}
+
+    with pytest.raises(ValueError, match="resample='groups' requires groups"):
+        Stabilized(RowRecorder(), resample="groups", verbose=False).fit(X, y)
+    with pytest.raises(ValueError, match="at least two distinct groups"):
+        Stabilized(RowRecorder(), resample="groups", verbose=False).fit(
+            X, y, groups=np.zeros(n)
+        )
+    with pytest.raises(ValueError, match="'blocks', or 'groups'"):
+        Stabilized(RowRecorder(), resample="entities", verbose=False).fit(X, y)
+
+
 def test_evalues_mode_matches_native_knockoff_and_rejects_overrides():
     rng = np.random.default_rng(0)
     X = pd.DataFrame(rng.normal(size=(120, 8)), columns=[f"f{i}" for i in range(8)])

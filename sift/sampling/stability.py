@@ -82,6 +82,71 @@ def _bootstrap_indices(
         yield train_idx.astype(np.int64), val_idx.astype(np.int64)
 
 
+def _group_subsample_indices(
+    groups: np.ndarray,
+    n_draws: int,
+    sample_frac: float,
+    rng: np.random.Generator | int | None = None,
+    y: np.ndarray | None = None,
+    task: str = "regression",
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """
+    Subsample whole groups without replacement.
+
+    Each draw keeps ``floor(sample_frac * n_groups)`` groups together with
+    every one of their rows, so a group is entirely in or entirely out of a
+    draw. Row indices are ascending; the second array holds the rows of the
+    groups left out.
+
+    Parameters
+    ----------
+    groups : array
+        Group labels (e.g., player_id), one per row.
+    sample_frac : float
+        Fraction of groups, not rows, to draw.
+    rng : Generator, int or None
+        Generator to draw from, or a seed for a new one.
+    y : array, optional
+        Class labels. With ``task="classification"`` a draw that misses a
+        class is redrawn, up to 10 attempts per draw.
+    """
+    groups = np.asarray(groups).reshape(-1)
+    unique_groups, inverse_groups = np.unique(groups, return_inverse=True)
+    n_groups = len(unique_groups)
+    if n_groups < 2:
+        raise ValueError(
+            "group subsampling requires at least two distinct groups, "
+            f"got {n_groups}"
+        )
+    n_drawn = int(np.floor(float(sample_frac) * n_groups))
+    if n_drawn < 1:
+        raise ValueError(
+            f"sample_frac={sample_frac} draws no whole group out of {n_groups}; "
+            f"it must be at least 1/{n_groups}"
+        )
+
+    rng = np.random.default_rng(rng)
+
+    labels = None
+    if task == "classification" and y is not None:
+        classes, labels = np.unique(np.asarray(y).reshape(-1), return_inverse=True)
+
+    for _ in range(n_draws):
+        for _attempt in range(10):
+            drawn = np.zeros(n_groups, dtype=bool)
+            drawn[rng.choice(n_groups, size=n_drawn, replace=False)] = True
+            in_bag = drawn[inverse_groups]
+            if labels is None or len(np.unique(labels[in_bag])) == len(classes):
+                break
+        else:
+            raise ValueError(
+                "could not draw whole groups containing every class in 10 "
+                "attempts; a class confined to very few groups cannot be "
+                "subsampled by group"
+            )
+        yield np.flatnonzero(in_bag), np.flatnonzero(~in_bag)
+
+
 def _block_bootstrap_indices(
     n: int,
     n_bootstrap: int,

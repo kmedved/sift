@@ -413,11 +413,17 @@ metadata columns; direct arrays remain positional. With automatic alpha, groups
 alone can choose GroupKFold and time alone TimeSeriesSplit; with fixed alpha
 they are validated but do not change iid bootstrap.
 
+Those row draws keep every group in every resample, so on a panel with
+entity-level effects a column that is constant within an entity looks stable.
+Pass `resample="groups"` with `groups` to draw `sample_frac` of the groups
+instead, each with all of its rows.
+
 To threshold any cloneable selector, wrap it in `Stabilized` instead of
 switching to the Lasso-only `StabilitySelector`. Row metadata still arrives at
 `fit`, not in the constructor. `resample="half"` is without replacement;
 `resample="bootstrap"` is with replacement; `resample="blocks"` needs both
-`groups` and `time`. With an inner-CV base, block replacement needs a base
+`groups` and `time`; `resample="groups"` needs `groups` and draws half of the
+groups, whole, without replacement. With an inner-CV base, block replacement needs a base
 that accepts `sample_weight` so repeated source rows can be fitted once with
 multiplicity weights; `half` ignores panel blocks. Frequency voting is not FDR control. For a
 `KnockoffSelector` base, `aggregation="evalues"` reuses that class's native
