@@ -4,10 +4,12 @@
 ``within="two_way"`` alternates entity and time demeaning until the largest
 weighted entity-mean and time-mean residual, scaled by the column's weighted
 standard deviation, drops below ``TWO_WAY_TOLERANCE`` (cap
-``TWO_WAY_MAX_ITERATIONS`` passes). Balanced, unweighted panels reproduce the
-closed form ``x - mean_i - mean_t + grand`` in very few passes; unbalanced or
-weighted panels keep sweeping until the projection converges, so the result
-no longer depends on the sweep order. ``n_iterations`` reports the passes
+``TWO_WAY_MAX_ITERATIONS`` passes). After the first pass the remaining effects
+are solved exactly from the weighted normal equations whenever the smaller of
+the two dimensions has at most ``TWO_WAY_DIRECT_MAX_LEVELS`` levels, so the
+next pass normally just confirms convergence; larger panels keep sweeping.
+Balanced, unweighted panels reproduce the closed form
+``x - mean_i - mean_t + grand``. ``n_iterations`` reports the passes
 actually used, ``converged`` whether the tolerance was met, and
 ``max_residual`` the final scaled residual. Unseen entity ids at transform
 time fall back to the training grand mean; unseen time ids add no extra time
@@ -26,6 +28,9 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
+from scipy.linalg import LinAlgError, cho_factor, cho_solve
+from scipy.sparse.csgraph import connected_components
 
 from sift._preprocess import reject_datetime_like_features
 
@@ -35,6 +40,9 @@ WithinMode = Literal["groups", "two_way"]
 TWO_WAY_TOLERANCE = 1e-10
 #: Hard cap on alternating passes; hitting it emits a ``UserWarning``.
 TWO_WAY_MAX_ITERATIONS = 200
+#: Largest ``min(n_entities, n_times)`` solved directly; the dense system is
+#: this size squared (about 134 MB at 4096).
+TWO_WAY_DIRECT_MAX_LEVELS = 4096
 _VALID_WITHIN = frozenset({"groups", "two_way"})
 
 
@@ -467,11 +475,10 @@ def _level_means(
     if np.any(seen):
         anchors[seen] = values[first[seen]]
     centered = values - anchors[codes]
-    means = np.empty((n_levels, values.shape[1]), dtype=np.float64)
-    for j in range(values.shape[1]):
-        means[:, j] = np.bincount(
-            codes, weights=weights * centered[:, j], minlength=n_levels
-        )
+    level_sums = sparse.csc_array(
+        (weights, codes, np.arange(codes.size + 1)), shape=(n_levels, codes.size)
+    )
+    means = level_sums @ centered
     positive = wsum > 0.0
     means[positive] /= wsum[positive, None]
     means[positive] += anchors[positive]
@@ -504,6 +511,61 @@ def _scaled_max(level_means: np.ndarray, scale: np.ndarray) -> float:
     if level_means.size == 0:
         return 0.0
     return float(np.max(np.abs(level_means) / scale.reshape(1, -1)))
+
+
+def _solve_two_way_effects(
+    values: np.ndarray,
+    g_codes: np.ndarray,
+    t_codes: np.ndarray,
+    n_groups: int,
+    n_times: int,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact weighted entity and time effects of ``values``.
+
+    The larger dimension is eliminated and the dense Schur complement of the
+    smaller one is Cholesky-solved for every column at once.  Each connected
+    entity/time component leaves one constant free to move between the two
+    sets of effects; it is fixed so weighted time effects sum to zero within
+    the component, which is the split alternating demeaning converges to.
+    """
+    keep_time = n_times <= n_groups
+    if keep_time:
+        codes, n_kept, out_codes, n_out = t_codes, n_times, g_codes, n_groups
+    else:
+        codes, n_kept, out_codes, n_out = g_codes, n_groups, t_codes, n_times
+    mass = np.bincount(codes, weights=weights, minlength=n_kept)
+    out_root = np.sqrt(np.bincount(out_codes, weights=weights, minlength=n_out))
+    means = _level_means(values, codes, n_kept, weights)
+    out_means = _level_means(values, out_codes, n_out, weights)
+    links = sparse.csr_array(
+        (weights / out_root[out_codes], (out_codes, codes)), shape=(n_out, n_kept)
+    )
+    if links.nnz > 0.1 * n_out * n_kept:
+        links = links.toarray()  # BLAS is far faster on a mostly full panel
+        gram = links.T @ links
+    else:
+        gram = (links.T @ links).toarray()
+    schur = np.diag(mass) - gram
+    rhs = mass[:, None] * means - links.T @ (out_root[:, None] * out_means)
+
+    n_nodes = n_out + n_kept
+    n_components, component = connected_components(
+        sparse.coo_array((weights, (out_codes, n_out + codes)), shape=(n_nodes, n_nodes)),
+        directed=False,
+    )
+    out_component, kept_component = component[:n_out], component[n_out:]
+    # Each component's constant is a null vector of the Schur complement.
+    for label in range(n_components):
+        members = np.flatnonzero(kept_component == label)
+        u = mass[members]
+        schur[np.ix_(members, members)] += np.outer(u, u / u.sum())
+    kept = cho_solve(cho_factor(schur, overwrite_a=True), rhs)
+    out = out_means - (links @ kept) / out_root[:, None]
+    if keep_time:
+        return out, kept
+    shift = _level_means(out, out_component, n_components, out_root**2)
+    return kept + shift[kept_component], out - shift[out_component]
 
 
 @dataclass(frozen=True)
@@ -586,9 +648,9 @@ def fit_within_transform(
     ``within="two_way"`` alternates entity and time demeaning until the
     largest weighted level-mean residual, scaled by each column's weighted
     standard deviation, falls below ``TWO_WAY_TOLERANCE``, capped at
-    ``TWO_WAY_MAX_ITERATIONS`` passes.  Balanced, unweighted panels reach the
-    closed form in a couple of passes; unbalanced or weighted panels keep
-    sweeping, so the fitted effects no longer depend on the sweep order.
+    ``TWO_WAY_MAX_ITERATIONS`` passes.  The effects left after the first pass
+    are solved exactly when the smaller dimension has at most
+    ``TWO_WAY_DIRECT_MAX_LEVELS`` levels; otherwise the passes continue.
     """
     resolved = validate_within(mode)
     if resolved is None:
@@ -629,39 +691,37 @@ def fit_within_transform(
         raise ValueError("within='two_way' requires time")
     time_fit = np.asarray(time).reshape(-1)[fit_mask]
     time_index, t_codes = _factorize(time_fit, label="time")
-    X_work = np.array(X_fit, dtype=np.float64, copy=True)
-    y_work = np.array(y_fit, dtype=np.float64, copy=True)
-    scale_X = _weighted_sd_columns(X_fit, w_fit, grand_X)
-    scale_y = _weighted_sd_columns(
-        y_fit.reshape(-1, 1), w_fit, np.asarray([grand_y], dtype=np.float64)
-    )
-    group_X = np.zeros((len(group_index), X_work.shape[1]), dtype=np.float64)
-    group_y = np.zeros(len(group_index), dtype=np.float64)
-    time_X = np.zeros((len(time_index), X_work.shape[1]), dtype=np.float64)
-    time_y = np.zeros(len(time_index), dtype=np.float64)
+    n_groups, n_times = len(group_index), len(time_index)
+    work = np.column_stack([X_fit, y_fit])
+    scale = _weighted_sd_columns(work, w_fit, np.append(grand_X, grand_y))
+    group_effects = np.zeros((n_groups, work.shape[1]), dtype=np.float64)
+    time_effects = np.zeros((n_times, work.shape[1]), dtype=np.float64)
     residual = np.inf
     n_iterations = 0
     for n_iterations in range(1, TWO_WAY_MAX_ITERATIONS + 1):
-        gX = _level_means(X_work, g_codes, len(group_index), w_fit)
-        gY = _level_means(y_work, g_codes, len(group_index), w_fit)
-        X_work -= gX[g_codes]
-        y_work -= gY[g_codes]
-        group_X += gX
-        group_y += gY
-        tX = _level_means(X_work, t_codes, len(time_index), w_fit)
-        tY = _level_means(y_work, t_codes, len(time_index), w_fit)
-        X_work -= tX[t_codes]
-        y_work -= tY[t_codes]
-        time_X += tX
-        time_y += tY
-        residual = max(
-            _scaled_max(gX, scale_X),
-            _scaled_max(tX, scale_X),
-            _scaled_max(gY.reshape(-1, 1), scale_y),
-            _scaled_max(tY.reshape(-1, 1), scale_y),
-        )
+        group_step = _level_means(work, g_codes, n_groups, w_fit)
+        work -= group_step[g_codes]
+        group_effects += group_step
+        time_step = _level_means(work, t_codes, n_times, w_fit)
+        work -= time_step[t_codes]
+        time_effects += time_step
+        residual = max(_scaled_max(group_step, scale), _scaled_max(time_step, scale))
         if residual < TWO_WAY_TOLERANCE:
             break
+        # Solving after a full pass, not before it, keeps columns that the pass
+        # already zeroed (entity constants) exactly zero instead of roundoff
+        # that a later rank transform would blow up into signal.
+        if n_iterations == 1 and min(n_groups, n_times) <= TWO_WAY_DIRECT_MAX_LEVELS:
+            try:
+                group_step, time_step = _solve_two_way_effects(
+                    work, g_codes, t_codes, n_groups, n_times, w_fit
+                )
+            except LinAlgError:
+                continue
+            work -= group_step[g_codes]
+            work -= time_step[t_codes]
+            group_effects += group_step
+            time_effects += time_step
     converged = bool(residual < TWO_WAY_TOLERANCE)
     if not converged:
         warnings.warn(
@@ -677,13 +737,13 @@ def fit_within_transform(
     return WithinTransform(
         mode="two_way",
         group_index=group_index,
-        group_effects_X=np.ascontiguousarray(group_X, dtype=np.float64),
-        group_effects_y=np.ascontiguousarray(group_y, dtype=np.float64),
+        group_effects_X=np.ascontiguousarray(group_effects[:, :-1]),
+        group_effects_y=np.ascontiguousarray(group_effects[:, -1]),
         grand_mean_X=np.ascontiguousarray(grand_X, dtype=np.float64),
         grand_mean_y=float(grand_y),
         time_index=time_index,
-        time_effects_X=np.ascontiguousarray(time_X, dtype=np.float64),
-        time_effects_y=np.ascontiguousarray(time_y, dtype=np.float64),
+        time_effects_X=np.ascontiguousarray(time_effects[:, :-1]),
+        time_effects_y=np.ascontiguousarray(time_effects[:, -1]),
         n_iterations=int(n_iterations),
         converged=converged,
         max_residual=float(residual),
