@@ -47,6 +47,8 @@ from sift.selection.filter_auto_k_cache import (
     select_filter_classic_auto_k as select_filter_classic_auto_k,
 )
 from sift.selection.filter_auto_k_common import (
+    _add_cluster_diagnostics as _add_cluster_diagnostics,
+    _cluster_deflated_objective as _cluster_deflated_objective,
     _effective_max_k as _effective_max_k,
     _discovery_n_candidates as _discovery_n_candidates,
     _gain_test_candidate_inputs as _gain_test_candidate_inputs,
@@ -455,6 +457,10 @@ def select_gaussian_penalized_path(
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
     )
+    objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config,
+        groups=_unused.get("groups"), unused=_unused,
+    )
     widths = getattr(path, "prefix_widths", tuple(range(1, len(path) + 1)))
     n_steps = len(np.asarray(objective).ravel()) if objective is not None else len(widths)
     n_candidates = _discovery_n_candidates(cache, _unused)
@@ -541,6 +547,7 @@ def select_gaussian_penalized_path(
             ),
         },
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     path, path_indices = _slice_auto_prefix(path, path_indices, selected_count, widths)
     return path, path_indices, auto_diag, summary
 
@@ -566,6 +573,10 @@ def select_gaussian_posterior_path(
         exclude=_unused.get("exclude"),
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
+    )
+    objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config,
+        groups=_unused.get("groups"), unused=_unused,
     )
     selected_count, auto_diag = _select_posterior_count(
         objective,
@@ -598,6 +609,7 @@ def select_gaussian_posterior_path(
         diagnostics=auto_diag,
         extra=extra,
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     return path[:selected_count], path_indices[:selected_count], auto_diag, summary
 
 
@@ -622,6 +634,10 @@ def select_gaussian_chi2_path(
         exclude=_unused.get("exclude"),
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
+    )
+    objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config,
+        groups=_unused.get("groups"), unused=_unused,
     )
     n_eff, n_eff_source = _objective_n_eff(auto_k_config, cache.sample_weight, len(cache.sample_weight))
     p_candidates, panel_eigs = _gain_test_candidate_inputs(
@@ -659,6 +675,7 @@ def select_gaussian_chi2_path(
             "proxy_only_objective": True,
         },
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     return path[:selected_count], path_indices[:selected_count], auto_diag, summary
 
 
@@ -683,6 +700,10 @@ def select_gaussian_forward_stop_path(
         exclude=_unused.get("exclude"),
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
+    )
+    objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config,
+        groups=_unused.get("groups"), unused=_unused,
     )
     n_eff, n_eff_source = _objective_n_eff(auto_k_config, cache.sample_weight, len(cache.sample_weight))
     p_candidates, panel_eigs = _gain_test_candidate_inputs(
@@ -720,6 +741,7 @@ def select_gaussian_forward_stop_path(
             "proxy_only_objective": True,
         },
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     return path[:selected_count], path_indices[:selected_count], auto_diag, summary
 
 
@@ -744,6 +766,10 @@ def select_gaussian_changepoint_path(
         exclude=_unused.get("exclude"),
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
+    )
+    objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config,
+        groups=_unused.get("groups"), unused=_unused,
     )
     n_eff, n_eff_source = _objective_n_eff(auto_k_config, cache.sample_weight, len(cache.sample_weight))
     selected_count, auto_diag = select_k_changepoint(
@@ -778,6 +804,7 @@ def select_gaussian_changepoint_path(
         diagnostics=auto_diag,
         extra=extra,
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     return path[:selected_count], path_indices[:selected_count], auto_diag, summary
 
 
@@ -1196,6 +1223,8 @@ def select_gaussian_auto_path(
     auto_k_module.validate_auto_k_config(auto_k_config)
     if auto_k_config.k_method != "auto":
         raise ValueError("select_gaussian_auto_path requires AutoKConfig(k_method='auto')")
+    if auto_k_config.n_eff_mode == "cluster" and groups is None:
+        raise ValueError("n_eff_mode='cluster' requires groups")
     from sift.selection.conditioning import omitted_conditioning, require_supported_auto_k
 
     from sift.selection.cefsplus_multi import as_regression_targets
@@ -1593,6 +1622,9 @@ def select_gaussian_consensus_path(
         candidates=_unused.get("candidates"),
         feature_blocks=_unused.get("feature_blocks"),
     )
+    gain_objective, auto_k_config, cluster = _cluster_deflated_objective(
+        cache, y, path_indices, objective, auto_k_config, groups=groups, unused=_unused
+    )
     check_auto_k_seed(auto_k_config)
     rows = []
     for name in auto_k_config.consensus_methods:
@@ -1605,7 +1637,8 @@ def select_gaussian_consensus_path(
                     cache=cache,
                     y=y,
                     method=method,
-                    objective=objective,
+                    # perm_gap compares raw gains with its own permuted paths.
+                    objective=objective if name.lower() == "perm_gap" else gain_objective,
                     config=auto_k_config,
                     top_m=top_m,
                     corr_prune=corr_prune,
@@ -1670,4 +1703,5 @@ def select_gaussian_consensus_path(
             "proxy_only_objective": True,
         },
     )
+    _add_cluster_diagnostics(auto_diag, summary, cluster)
     return path[:selected_count], path_indices[:selected_count], auto_diag, summary

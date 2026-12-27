@@ -106,6 +106,11 @@ def _objective_weight_diagnostics(
     n_samples: int,
     config: AutoKConfig,
 ) -> tuple[np.ndarray, float, float, float, str]:
+    if config.n_eff_mode == "cluster":
+        raise ValueError(
+            "n_eff_mode='cluster' deflates Gaussian CEFS+ path gains by group, so it "
+            "is only available through select_cefsplus with k='auto' and groups"
+        )
     w = ensure_weights(sample_weight, n_samples, normalize=True)
     weight_sum = float(np.sum(w))
     sum_sq = float(np.sum(w * w))

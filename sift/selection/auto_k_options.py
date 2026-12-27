@@ -17,7 +17,7 @@ class AutoKObjectiveOptions:
     ] = "bic"
     objective_penalty_weight: float | None = None
     objective_n_eff: float | None = None
-    n_eff_mode: Literal["auto", "kish", "weight_sum"] | float = "auto"
+    n_eff_mode: Literal["auto", "kish", "weight_sum", "cluster"] | float = "auto"
     ebic_gamma: Literal["auto"] | float = "auto"
     binary_objective_mode: Literal["refit", "score_test"] = "refit"
 
