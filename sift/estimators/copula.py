@@ -16,11 +16,9 @@ RankBackend = Literal["serial", "threads", "processes"]
 
 # Below the minimum NumPy's comparison sort beats the radix kernel's fixed
 # cost of four 65,536-bucket histograms; above the maximum its int32 bucket
-# offsets would overflow.  The probe is the row sample that predicts a column
-# which has to keep the introsort order.
+# offsets would overflow.
 _RADIX_ARGSORT_MIN_N = 16_384
 _RADIX_ARGSORT_MAX_N = 2**31 - 1
-_RADIX_ARGSORT_PROBE = 1_024
 
 
 @dataclass
@@ -483,17 +481,6 @@ def _radix_argsort_float64(x: np.ndarray) -> np.ndarray:
 _RADIX_ARGSORT_COMPILED = is_jitted(_radix_argsort_float64)
 
 
-def _tied_weights_differ(x_sorted: np.ndarray, w_sorted: np.ndarray) -> bool:
-    """Whether some run of equal sorted values carries unequal weights.
-
-    Tied weights are summed in sort order, and that float64 rounding reaches
-    the float32 scores about once per 10**8 values.  Such a column therefore
-    keeps the introsort order it has always been summed in; every other
-    column gives the same sums under any order within its ties.
-    """
-    return bool(((x_sorted[1:] == x_sorted[:-1]) & (w_sorted[1:] != w_sorted[:-1])).any())
-
-
 def weighted_rank_gauss_1d(
     x: np.ndarray,
     w: np.ndarray,
@@ -519,24 +506,17 @@ def weighted_rank_gauss_1d(
     x_valid = x if all_finite else x[mask]
     w_valid = w64 if all_finite else w64[mask]
 
-    # The sorted values and tie blocks are the same for any order within a
-    # tie block, so NumPy's unstable default introsort and the stable radix
-    # kernel differ only for the columns ``_tied_weights_differ`` reports.
-    use_radix = (
+    # Tie blocks make the result independent of the within-tie order, except
+    # that unequal tied weights are summed in sort order.  That float64
+    # rounding moves about one float32 score in 10**8 by one ULP between the
+    # stable radix kernel and NumPy's faster default introsort.
+    if (
         _RADIX_ARGSORT_COMPILED
         and type(x_valid) is np.ndarray
         and x_valid.dtype == np.float64
         and x_valid.flags.c_contiguous
         and _RADIX_ARGSORT_MIN_N <= m <= _RADIX_ARGSORT_MAX_N
-    )
-    if use_radix and _template is None:
-        # A row sample that already shows such ties skips the radix sort
-        # that the check after it would only discard.
-        x_probe = x_valid[:: m // _RADIX_ARGSORT_PROBE]
-        w_probe = w_valid[:: m // _RADIX_ARGSORT_PROBE]
-        probe = np.argsort(x_probe, kind="stable")
-        use_radix = not _tied_weights_differ(x_probe[probe], w_probe[probe])
-    if use_radix:
+    ):
         order = _radix_argsort_float64(x_valid)
     else:
         order = np.argsort(x_valid, kind="quicksort")
@@ -553,9 +533,6 @@ def weighted_rank_gauss_1d(
         return out
 
     w_sorted = w_valid[order]
-    if use_radix and not no_ties and _tied_weights_differ(x_sorted, w_sorted):
-        order = np.argsort(x_valid, kind="quicksort")
-        w_sorted = w_valid[order]
     total = float(w_sorted.sum())
     if not np.isfinite(total) or total <= 0.0:
         return np.zeros_like(x, dtype=np.float32)

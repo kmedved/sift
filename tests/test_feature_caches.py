@@ -444,7 +444,7 @@ def test_gaussian_cache_rejects_call_time_sample_weight():
         select_cefsplus(X, y, k=2, cache=cache, sample_weight=weights, verbose=False)
 
 
-def test_radix_rank_transform_matches_introsort_path_on_special_values(monkeypatch):
+def test_radix_rank_transform_matches_stable_numpy_sort_on_special_values(monkeypatch):
     if not copula._RADIX_ARGSORT_COMPILED:
         pytest.skip("the radix kernel needs the Numba JIT")
     rng = np.random.default_rng(11)
@@ -460,6 +460,8 @@ def test_radix_rank_transform_matches_introsort_path_on_special_values(monkeypat
     )
     weights = (np.ones(n), rng.lognormal(sigma=0.6, size=n))
     radix = [copula.weighted_rank_gauss_2d(X, w) for w in weights]
-    monkeypatch.setattr(copula, "_RADIX_ARGSORT_COMPILED", False)
+    monkeypatch.setattr(
+        copula, "_radix_argsort_float64", lambda x: np.argsort(x, kind="stable")
+    )
     for w, Z in zip(weights, radix):
         np.testing.assert_array_equal(copula.weighted_rank_gauss_2d(X, w), Z)
