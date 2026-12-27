@@ -90,6 +90,7 @@ class AutoKExperimentalOptions:
     auto_dense_min_k: int = 100
     auto_dense_min_frac: float = 0.25
     auto_dense_disagreement_ratio: float = 2.0
+    greedy_order: Literal["raw", "cluster"] = "raw"
 
 
 AUTO_K_OPTION_GROUP_TYPES = {

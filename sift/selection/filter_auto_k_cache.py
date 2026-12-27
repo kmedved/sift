@@ -133,10 +133,25 @@ def _cached_filter_path(
     cache, y, k: int, *, method: str, top_m: int, corr_prune,
     want_indices: bool, return_objective: bool, callback=None,
     include=None, exclude=None, candidates=None, feature_blocks=None,
+    greedy_order: Literal["raw", "cluster"] = "raw", groups=None,
 ) -> CachedFilterPath:
     from sift.selection.blocks import discovery_prefix_widths, resolve_feature_blocks
     from sift.selection.cefsplus import _select_cached_impl
     from sift.selection.conditioning import named_feature_space
+
+    order_codes = None
+    if greedy_order == "cluster":
+        from sift.selection.auto_k_xfit import _cache_aligned_metadata
+
+        if method != "cefsplus" or np.ndim(y) != 1:
+            raise ValueError("greedy_order='cluster' requires Gaussian CEFS+ with a 1-D target")
+        if groups is None:
+            raise ValueError("greedy_order='cluster' requires groups")
+        order_codes, _ = pd.factorize(_cache_aligned_metadata(cache, groups, "groups"))
+        if np.any(order_codes < 0):
+            raise ValueError("greedy_order='cluster' requires groups without missing values")
+        if np.unique(order_codes[cache.sample_weight > 0]).size < 2:
+            raise ValueError("greedy_order='cluster' requires at least 2 groups with positive weight")
 
     result = _select_cached_impl(
         cache,
@@ -154,6 +169,7 @@ def _cached_filter_path(
         candidates=candidates,
         feature_blocks=feature_blocks,
         compose_include=False,
+        order_codes=order_codes,
     )
     if return_objective and want_indices:
         path, indices, objective = result

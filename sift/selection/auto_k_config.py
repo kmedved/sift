@@ -252,6 +252,15 @@ class AutoKConfig:
     auto_dense_disagreement_ratio : float, default 2.0
         Ratio between the EBIC pick and the Gaussian-CV cross-check pick that
         triggers the dense-regime warning; finite and > 1.
+    greedy_order : {'raw', 'cluster'}, default 'raw'
+        Experimental ``'cluster'`` ranks Gaussian CEFS+ candidates by gain
+        divided by estimated variance inflation under exchangeable errors
+        within groups. It needs a 1-D target, single-column steps and at
+        least two groups with positive weight. Use a path-gain rule such as
+        ``'chi2_stop'`` or ``'penalized_objective'`` (or ``'auto'`` when
+        routed to EBIC). Recorded gains stay raw. ``n_eff_mode`` still
+        controls the separate sandwich adjustment at stopping. This model
+        provides no general finite-sample false discovery rate guarantee.
 
     See Also
     --------
@@ -347,6 +356,7 @@ class AutoKConfig:
     auto_dense_min_k: int = 100
     auto_dense_min_frac: float = 0.25
     auto_dense_disagreement_ratio: float = 2.0
+    greedy_order: Literal["raw", "cluster"] = "raw"
 
     @classmethod
     def default(cls) -> AutoKConfig:
@@ -579,6 +589,20 @@ def validate_auto_k_config(
             "AutoKConfig.k_method must be one of "
             f"{sorted(_VALID_K_METHODS)}; got {config.k_method!r}"
         )
+
+    if config.greedy_order not in ("raw", "cluster"):
+        raise ValueError("AutoKConfig.greedy_order must be 'raw' or 'cluster'")
+    if config.greedy_order == "cluster":
+        if config.k_method not in {
+            "auto", "penalized_objective", "k_posterior", "chi2_stop",
+            "forward_stop", "changepoint",
+        }:
+            raise ValueError(
+                "greedy_order='cluster' requires a Gaussian CEFS+ path-gain rule "
+                f"such as 'chi2_stop' or 'penalized_objective', got k_method={config.k_method!r}"
+            )
+        if config.k_method == "auto" and config.auto_dense_check:
+            raise ValueError("greedy_order='cluster' does not support auto_dense_check")
 
     if config.strategy not in _VALID_STRATEGIES:
         raise ValueError(

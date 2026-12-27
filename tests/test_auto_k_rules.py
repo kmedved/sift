@@ -1104,6 +1104,90 @@ def _clustered_null_panel(*, n_groups=80, size=15, p=30, seed=0):
     return pd.DataFrame(X, columns=[f"f{i}" for i in range(p)]), y, groups
 
 
+def test_cluster_greedy_order_requires_grouped_scalar_gaussian_path():
+    X, y, g = _clustered_null_panel(n_groups=10, size=10, p=6)
+    cfg = AutoKConfig(k_method="penalized_objective", min_k=0, max_k=4, greedy_order="cluster")
+    blocks = {"a": ["f0", "f1"], "b": ["f2", "f3"], "c": ["f4", "f5"]}
+    for target, labels, kwargs, reason in (
+        (y, None, {}, "requires groups"),
+        (y, np.zeros_like(g), {}, "at least 2 groups"),
+        (y, np.where(g == 0, np.nan, g), {}, "missing"),
+        (np.column_stack([y, X.f1]), g, {}, "1-D target"),
+        (y, g, {"feature_blocks": blocks}, "multi-column"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            select_cefsplus(X, target, "auto", groups=labels, auto_k_config=cfg, **kwargs)
+    with pytest.raises(ValueError, match="binary log-loss"):
+        select_cefsplus_binary(X, (y > 0).astype(int), "auto", groups=g, auto_k_config=cfg)
+    with pytest.raises(ValueError, match="greedy_order"):
+        validate_auto_k_config(dataclasses.replace(cfg, greedy_order="unknown"))
+    with pytest.raises(ValueError, match="perm_gap"):
+        validate_auto_k_config(dataclasses.replace(cfg, k_method="perm_gap"))
+
+
+def test_default_greedy_order_matches_raw_cefsplus_with_and_without_groups():
+    X, y, groups = _clustered_null_panel()
+    cache = build_cache(X)
+    cfg = AutoKConfig(k_method="penalized_objective", min_k=8, max_k=8)
+    expected = select_cached(cache, y, 8)
+    for labels in (None, groups):
+        assert select_cefsplus(
+            X, y, "auto", groups=labels, cache=cache, auto_k_config=cfg
+        ) == expected
+
+
+def test_cluster_greedy_order_reaches_weak_game_signals():
+    rng = np.random.default_rng(720)
+    g = np.repeat(np.arange(200), 20)
+    X = np.sqrt(.9) * rng.normal(size=(200, 100))[g] + np.sqrt(.1) * rng.normal(size=(4000, 100))
+    X[:, :5] = rng.normal(size=(200, 5))[g]
+    X[:, 5:10] = rng.normal(size=(4000, 5))
+    rng = np.random.default_rng(100000)
+    y = np.sqrt(.7) * rng.normal(size=200)[g] + np.sqrt(.3) * rng.normal(size=4000)
+    y += .5 * X[:, :5].sum(1) + .1 * X[:, 5:10].sum(1)
+    cache = build_cache(X)
+    for order, count in (("raw", 5), ("cluster", 10)):
+        cfg = dataclasses.replace(AutoKConfig.discovery(), greedy_order=order, max_k=60)
+        result = select_cefsplus(X, y, "auto", cache=cache, groups=g, auto_k_config=cfg,
+                                 return_result=True)
+        assert set(result.selected_indices) == set(range(count))
+
+
+def test_cluster_greedy_weighted_order_and_single_sandwich_adjustment():
+    X, y, groups = _clustered_null_panel(n_groups=20, size=8, p=16, seed=2)
+    weights = np.random.default_rng(12).lognormal(size=y.size)
+    cache = build_cache(X, sample_weight=weights, subsample=120, compute_Rxx=True)
+    cfg = AutoKConfig(k_method="penalized_objective", min_k=8, max_k=8, greedy_order="cluster")
+    result = select_cefsplus(
+        X, y, "auto", cache=cache, groups=groups, include=["f0"], auto_k_config=cfg,
+        return_result=True,
+    )
+
+    # Refit every residual directly on the sampled rows, including the forced column.
+    g, w = groups[cache.row_idx], cache.sample_weight.astype(float)
+    mass = np.bincount(g, weights=w)
+    z = np.column_stack((cache.Z, auto_k_xfit._cache_target_ranks(cache, y))).astype(float)
+    root = np.sqrt(w[:, None])
+    chosen, remaining = [0], list(range(1, X.shape[1]))
+    for _ in range(8):
+        base, targets = z[:, chosen], z[:, remaining + [-1]]
+        q = targets - base @ np.linalg.lstsq(root * base, root * targets, rcond=None)[0]
+        sums = np.zeros((len(mass), q.shape[1]))
+        np.add.at(sums, g, w[:, None] * q)
+        ss, H = (sums**2).sum(0), ((w[:, None] * q)**2).sum(0)
+        var = np.average(q**2, axis=0, weights=w)
+        rho = np.clip((ss[-1] - H[-1]) / ((mass @ mass - w @ w) * var[-1]), 0, 1)
+        cov = np.average(q[:, :-1] * q[:, -1:], axis=0, weights=w)
+        gain = -np.log1p(-cov**2 / (var[:-1] * var[-1]))
+        score = gain / np.maximum(1, 1 + rho * (ss[:-1] / H[:-1] - 1))
+        chosen.append(remaining.pop(np.argmax(score)))
+    assert result.selected_indices == chosen
+    raw = compute_objective_for_path(cache, y, chosen)
+    diag = result.diagnostics_["auto_k_diagnostics"]
+    restored = np.diff(diag["objective"], prepend=0.0) * diag["cluster_deff"]
+    np.testing.assert_allclose(restored, np.diff(raw), rtol=1e-9)
+
+
 def test_cluster_design_effects_match_the_sandwich_definition():
     X, y, groups = _clustered_null_panel(n_groups=12, size=10, p=5)
     weights = np.random.default_rng(1).uniform(0.5, 2.0, size=y.size)
