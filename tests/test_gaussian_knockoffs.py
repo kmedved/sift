@@ -12,6 +12,7 @@ from sift.estimators.knockoffs import (
     _diagonal_s_loss,
     _min_noise_eig,
     _mvr_me_coordinate_delta,
+    _solve_mvr_me_s,
     fit_gaussian_knockoffs,
     knockoff_target_correlations,
     sample_gaussian_knockoffs,
@@ -64,6 +65,20 @@ def test_mvr_and_me_s_methods_are_feasible_and_improve_their_objective(s_method)
     np.testing.assert_allclose(
         model.noise_chol @ model.noise_chol.T, _noise_cov(model), atol=1e-08
     )
+
+
+@pytest.mark.parametrize("objective", ["mvr", "me"])
+def test_mvr_me_sweep_matches_recomputing_the_inverse(objective):
+    Sigma = _ar1_cov(48, rho=0.7)
+    s_init = np.full(len(Sigma), 0.2)
+    expected = s_init.copy()
+    for j in range(len(expected)):
+        Ainv = np.linalg.inv(2.0 * Sigma - np.diag(expected))
+        expected[j] += _mvr_me_coordinate_delta(Ainv, expected, j, objective=objective)
+
+    actual = _solve_mvr_me_s(Sigma, objective=objective, s_init=s_init, sweeps=1)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+    assert _min_noise_eig(Sigma, actual) > 0.0
 
 
 @pytest.mark.parametrize(

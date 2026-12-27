@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 from scipy.linalg import LinAlgError, cho_factor, cho_solve, cholesky, eigh
+from scipy.linalg.blas import dger
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,7 @@ def _solve_mvr_me_s(
         raise ValueError("objective must be 'mvr' or 'me'")
 
     last_valid = s.copy()
+    u = np.empty(p, dtype=np.float64)
     for _ in range(sweeps):
         A = 2.0 * Sigma - np.diag(s)
         try:
@@ -130,6 +132,7 @@ def _solve_mvr_me_s(
             Ainv = cho_solve(cf, np.eye(p, dtype=np.float64), check_finite=False)
         except LinAlgError:
             return last_valid
+        Ainv = np.asfortranarray(Ainv, dtype=np.float64)
         last_valid = s.copy()
         max_rel = 0.0
         for j in range(p):
@@ -142,8 +145,9 @@ def _solve_mvr_me_s(
             denom = 1.0 - delta * c
             if abs(delta) < 1e-14 or denom <= 0.0 or not np.isfinite(denom):
                 continue
-            u = Ainv[:, j].copy()
-            Ainv += (delta / denom) * np.outer(u, u)
+            # Keep the column separate while dger updates the inverse in place.
+            u[:] = Ainv[:, j]
+            Ainv = dger(delta / denom, u, u, a=Ainv, overwrite_a=1)
             s[j] += delta
             max_rel = max(max_rel, abs(delta) / max(float(s[j]), 1e-8))
         if max_rel < rtol:
