@@ -149,9 +149,18 @@ class AutoKConfig:
         ``'k_posterior'`` runs.
     n_eff_mode : str or float, default 'auto'
         Effective sample size rule: ``'auto'``, ``'kish'``, ``'weight_sum'``,
-        or a finite float > 1. ``'auto'`` means Kish ``(sum w)^2 / sum w^2``
-        for the Auto-K v2 rules and for EBIC/RIC, and the weight sum
-        otherwise.
+        ``'cluster'``, or a finite float > 1. ``'cluster'`` is for panels
+        whose rows repeat within ``groups``: it keeps the Kish size
+        ``(sum w)^2 / sum w^2`` (or ``objective_n_eff``) and divides each path
+        gain by that step's cluster-robust design effect, reported as
+        ``cluster_deff``. It applies to the Gaussian CEFS+ path-gain rules
+        and needs ``groups`` with at least two levels and no missing labels,
+        a 1-D target, and one column per path step; anything else raises.
+        ``'auto'`` does the same whenever ``groups`` is given and those
+        conditions hold. Otherwise it means Kish for the Auto-K v2 rules and
+        for EBIC/RIC, and the weight sum for the other penalties. Pass
+        ``'kish'``, ``'weight_sum'``, a number, or ``objective_n_eff`` to
+        treat grouped rows as independent.
     alpha : float, default 0.05
         Level in (0, 1) for ``'chi2_stop'``, for ``'forward_stop'`` (read as
         a ForwardStop FDR level), and for ``'perm_gap'`` with
@@ -310,7 +319,7 @@ class AutoKConfig:
     objective_penalty_weight: float | None = None
     objective_n_eff: float | None = None
     binary_objective_mode: Literal["refit", "score_test"] = "refit"
-    n_eff_mode: Literal["auto", "kish", "weight_sum"] | float = "auto"
+    n_eff_mode: Literal["auto", "kish", "weight_sum", "cluster"] | float = "auto"
     alpha: float = 0.05
     m_mode: Literal["all", "panel", "li_ji"] = "all"
     stop_patience: int = 2
@@ -505,7 +514,7 @@ _POSITIVE_INT_FIELDS = (
     "boot_B",
 )
 _NONNEGATIVE_INT_FIELDS = ("min_k",)
-_VALID_N_EFF_MODES = frozenset({"auto", "kish", "weight_sum"})
+_VALID_N_EFF_MODES = frozenset({"auto", "kish", "weight_sum", "cluster"})
 _VALID_M_MODES = frozenset({"all", "panel", "li_ji"})
 _VALID_PERM_NULLS = frozenset({"auto", "permute", "circular_shift", "within_group"})
 _VALID_GAP_RULES = frozenset({"tibshirani", "argmax", "gain_envelope"})
@@ -678,7 +687,8 @@ def validate_auto_k_config(
         or float(config.n_eff_mode) <= 1.0
     ):
         raise ValueError(
-            "AutoKConfig.n_eff_mode must be 'auto', 'kish', 'weight_sum', or a finite float > 1"
+            "AutoKConfig.n_eff_mode must be 'auto', 'kish', 'weight_sum', 'cluster', "
+            "or a finite float > 1"
         )
 
     if config.m_mode not in _VALID_M_MODES:

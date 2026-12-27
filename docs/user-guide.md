@@ -243,10 +243,12 @@ default and records the route under
 `diagnostics_["auto_k"]["auto_routing"]`. Use `gaussian_cv` when you
 specifically want fold scoring, `chi2_stop` or `forward_stop` when you need a
 calibrated no-signal stop, and `perm_gap` when groups/time/weights make
-analytic nulls suspicious. `knockoff_path` can be chosen for an approximate
-plug-in q-calibrated returned set if you accept that it did not pass the
-automatic-sizing gate. `changepoint`, `stability`, and `xfit_objective` remain
-experimental or failed-gate for automatic sizing.
+analytic nulls suspicious. Passing `groups` makes EBIC and the other path-gain
+rules cluster-robust, so repeated rows in a panel do not count as independent
+evidence; `AutoKConfig(n_eff_mode="kish")` opts out. `knockoff_path` can be
+chosen for an approximate plug-in q-calibrated returned set if you accept that
+it did not pass the automatic-sizing gate. `changepoint`, `stability`, and
+`xfit_objective` remain experimental or failed-gate for automatic sizing.
 
 ```python
 import numpy as np

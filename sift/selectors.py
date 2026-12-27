@@ -2479,9 +2479,10 @@ class CEFSPlusSelector(_BaseSelector):
     ``fit(X, y, sample_weight=None, groups=None, time=None)``; ``cache`` and
     ``auto_k_config`` may also be passed per call and then win over the
     constructor. Fixed-``k`` fits reject unused ``groups``/``time`` unless
-    ``within`` is set, while ``k="auto"`` accepts them for split construction,
-    including the DataFrame shorthand ``groups="col"``/``time="col"``
-    that moves the column out of the candidate features. Under sklearn >= 1.4
+    ``within`` is set, while ``k="auto"`` accepts them for split construction
+    and uses ``groups`` to make the path-gain rules cluster-robust, including
+    the DataFrame shorthand ``groups="col"``/``time="col"`` that moves the
+    column out of the candidate features. Under sklearn >= 1.4
     metadata routing every datum must be requested explicitly with
     ``set_fit_request(...)``, and a fixed-``k`` estimator without ``within``
     refuses a ``groups``/``time`` request.
