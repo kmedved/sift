@@ -341,8 +341,8 @@ def _prefilter_features(
     k: int,
     task: str,
     method: str = 'cefsplus',
-    cat_features: Optional[List[str]] = None,
-    text_features: Optional[List[str]] = None,
+    cat_features: Optional[List[str | int]] = None,
+    text_features: Optional[List[str | int]] = None,
     sample_weight: Optional[pd.Series] = None,
     random_state: Optional[int] = None,
     verbose: bool = False,
@@ -369,8 +369,9 @@ def _prefilter_features(
         - 'mrmr': Minimum redundancy maximum relevance
         - 'catboost': Shallow CatBoost model importance (handles categoricals)
         - 'none': Keep all features
-    cat_features : list of str, optional
-        Categorical feature names (for catboost prefilter).
+    cat_features, text_features : list of str or int, optional
+        Categorical and text features by name or column position. Numeric
+        prefilters keep these in addition to the selected numeric features.
     random_state : int, optional
         Random seed.
     verbose : bool
@@ -401,9 +402,17 @@ def _prefilter_features(
             n_jobs=n_jobs,
         )
 
-    # For sift methods, only use numeric columns
-    numeric_cols = X_train.select_dtypes(include=[np.number]).columns.tolist()
-    cat_cols = X_train.select_dtypes(include=['category', 'object', 'string']).columns.tolist()
+    # Declared categorical IDs can have numeric dtypes. Resolve positions
+    # before screening changes the column order.
+    protected = set(X_train.select_dtypes(include=['category', 'object', 'string']).columns)
+    for feature in [*(cat_features or ()), *(text_features or ())]:
+        if isinstance(feature, numbers.Integral) and 0 <= feature < len(all_features):
+            feature = all_features[feature]
+        protected.add(feature)
+    numeric_cols = [
+        col for col in X_train.select_dtypes(include=[np.number]).columns
+        if col not in protected
+    ]
 
     if len(numeric_cols) == 0:
         if verbose:
@@ -459,9 +468,7 @@ def _prefilter_features(
     else:
         raise ValueError(f"Unknown prefilter method: {method}")
 
-    # Always keep categorical columns (CatBoost handles them natively)
-    final = list(selected) + cat_cols
-    return final
+    return list(selected) + [col for col in all_features if col in protected]
 
 
 def _catboost_importance_prefilter(
