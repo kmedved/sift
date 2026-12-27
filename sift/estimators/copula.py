@@ -7,11 +7,18 @@ from typing import Literal
 
 import numpy as np
 from joblib import Parallel, delayed, effective_n_jobs
+from numba.extending import is_jitted
 from scipy.special import ndtri
 
 from sift._numba import njit_optional_cache
 
 RankBackend = Literal["serial", "threads", "processes"]
+
+# Below the minimum NumPy's comparison sort beats the radix kernel's fixed
+# cost of four 65,536-bucket histograms; above the maximum its int32 bucket
+# offsets would overflow.
+_RADIX_ARGSORT_MIN_N = 16_384
+_RADIX_ARGSORT_MAX_N = 2**31 - 1
 
 
 @dataclass
@@ -392,6 +399,88 @@ def _untied_ranks(w_sorted: np.ndarray) -> np.ndarray:
     return ranks
 
 
+@njit_optional_cache(cache=True, nogil=True)
+def _radix_argsort_float64(x: np.ndarray) -> np.ndarray:
+    """Stable argsort of a C-contiguous float64 vector shorter than ``2**31``.
+
+    Returns the permutation of ``np.argsort(x, kind="stable")`` from an LSD
+    radix sort over four 16-bit digits of an order-preserving ``uint64`` key:
+    the IEEE-754 bits with the sign bit set for non-negative values and every
+    bit flipped for negative ones.  ``-0.0`` takes the key of ``+0.0`` and
+    every NaN the largest key, so signed zeros tie and NaNs sort last exactly
+    as under float comparison.  A digit shared by all keys skips its pass.
+    """
+    n = x.shape[0]
+    if n < 2:
+        return np.arange(n)
+
+    zero = np.uint64(0)
+    sign = np.uint64(0x8000000000000000)
+    magnitude = np.uint64(0x7FFFFFFFFFFFFFFF)
+    infinity = np.uint64(0x7FF0000000000000)
+    digit = np.uint64(0xFFFF)
+
+    bits = x.view(np.uint64)
+    # Each key travels with its row index so a pass scatters one stream.
+    records = np.empty((n, 2), dtype=np.uint64)
+    counts = np.zeros((4, 65536), dtype=np.int32)
+    for i in range(n):
+        b = bits[i]
+        if b == sign:
+            b = zero
+        key = b ^ ((zero - (b >> np.uint64(63))) | sign)
+        if (b & magnitude) > infinity:
+            key = ~zero
+        records[i, 0] = key
+        records[i, 1] = i
+        counts[0, key & digit] += 1
+        counts[1, (key >> np.uint64(16)) & digit] += 1
+        counts[2, (key >> np.uint64(32)) & digit] += 1
+        counts[3, key >> np.uint64(48)] += 1
+
+    first_key = records[0, 0]
+    last_pass = -1
+    for d in range(4):
+        if counts[d, (first_key >> np.uint64(16 * d)) & digit] != n:
+            last_pass = d
+    if last_pass < 0:
+        return np.arange(n)
+
+    order = np.empty(n, dtype=np.intp)
+    scratch = np.empty((n, 2), dtype=np.uint64)
+    for d in range(last_pass + 1):
+        shift = np.uint64(16 * d)
+        offsets = counts[d]
+        if offsets[(first_key >> shift) & digit] == n:
+            continue
+        total = 0
+        for b in range(65536):
+            count = offsets[b]
+            offsets[b] = total
+            total += count
+        if d == last_pass:
+            for i in range(n):
+                b = (records[i, 0] >> shift) & digit
+                pos = offsets[b]
+                offsets[b] = pos + 1
+                order[pos] = records[i, 1]
+        else:
+            for i in range(n):
+                key = records[i, 0]
+                b = (key >> shift) & digit
+                pos = offsets[b]
+                offsets[b] = pos + 1
+                scratch[pos, 0] = key
+                scratch[pos, 1] = records[i, 1]
+            records, scratch = scratch, records
+    return order
+
+
+# With ``NUMBA_DISABLE_JIT`` the kernel stays a plain Python function, which
+# must never run in place of NumPy's compiled sort.
+_RADIX_ARGSORT_COMPILED = is_jitted(_radix_argsort_float64)
+
+
 def weighted_rank_gauss_1d(
     x: np.ndarray,
     w: np.ndarray,
@@ -417,10 +506,20 @@ def weighted_rank_gauss_1d(
     x_valid = x if all_finite else x[mask]
     w_valid = w64 if all_finite else w64[mask]
 
-    # Tie blocks make the result independent of the within-tie order (up to
-    # float64 summation order of tied weights, invisible after the float32
-    # cast), so the faster default introsort is safe here.
-    order = np.argsort(x_valid, kind="quicksort")
+    # Tie blocks make the result independent of the within-tie order, except
+    # that unequal tied weights are summed in sort order.  That float64
+    # rounding moves about one float32 score in 10**8 by one ULP between the
+    # stable radix kernel and NumPy's faster default introsort.
+    if (
+        _RADIX_ARGSORT_COMPILED
+        and type(x_valid) is np.ndarray
+        and x_valid.dtype == np.float64
+        and x_valid.flags.c_contiguous
+        and _RADIX_ARGSORT_MIN_N <= m <= _RADIX_ARGSORT_MAX_N
+    ):
+        order = _radix_argsort_float64(x_valid)
+    else:
+        order = np.argsort(x_valid, kind="quicksort")
     x_sorted = x_valid[order]
 
     block_start = np.empty(m, dtype=bool)
@@ -490,8 +589,10 @@ def _weighted_rank_gauss_chunk(
     template: np.ndarray | None = None,
 ) -> tuple[int, np.ndarray]:
     chunk = np.empty((X.shape[0], stop - start), dtype=np.float32)
+    column = np.empty(X.shape[0], dtype=X.dtype)
     for offset, j in enumerate(range(start, stop)):
-        chunk[:, offset] = weighted_rank_gauss_1d(X[:, j], w, _template=template)
+        np.copyto(column, X[:, j])
+        chunk[:, offset] = weighted_rank_gauss_1d(column, w, _template=template)
     return start, chunk
 
 
@@ -503,8 +604,12 @@ def _weighted_rank_gauss_into(
     stop: int,
     template: np.ndarray | None,
 ) -> None:
+    # One contiguous copy per column serves the sort and every later gather
+    # in place of repeated strided reads of ``X``.
+    column = np.empty(X.shape[0], dtype=X.dtype)
     for j in range(start, stop):
-        Z[:, j] = weighted_rank_gauss_1d(X[:, j], w, _template=template)
+        np.copyto(column, X[:, j])
+        Z[:, j] = weighted_rank_gauss_1d(column, w, _template=template)
 
 
 def weighted_rank_gauss_2d(
