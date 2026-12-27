@@ -7,11 +7,13 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize_scalar
 
+from sift.estimators.copula import weighted_corr_with_vector
 from sift.estimators.knockoffs import (
     _diagonal_s_loss,
     _min_noise_eig,
     _mvr_me_coordinate_delta,
     fit_gaussian_knockoffs,
+    knockoff_target_correlations,
     sample_gaussian_knockoffs,
 )
 
@@ -110,6 +112,25 @@ def test_sample_gaussian_knockoffs_is_deterministic_for_same_seed():
     out3 = sample_gaussian_knockoffs(Z, model, np.random.default_rng(124))
     np.testing.assert_array_equal(out1, out2)
     assert not np.array_equal(out1, out3)
+
+
+def test_knockoff_target_correlations_match_materialized_draw():
+    # More rows than one sampling block, non-uniform weights, and a target equal
+    # to a feature so that r exceeds the correlation clip.
+    n, p = 9000, 6
+    gen = np.random.default_rng(11)
+    model = fit_gaussian_knockoffs(_ar1_cov(p))
+    w = gen.uniform(0.1, 3.0, size=n)
+    Z = gen.multivariate_normal(np.zeros(p), _ar1_cov(p), size=n)
+    Z -= np.average(Z, axis=0, weights=w)
+    Z = (Z / np.sqrt(np.average(Z**2, axis=0, weights=w))).astype(np.float32)
+    zy = Z[:, 0].astype(np.float64)
+    wy = w * zy
+    rng, rng_moment = np.random.default_rng(5), np.random.default_rng(5)
+    expected = weighted_corr_with_vector(sample_gaussian_knockoffs(Z, model, rng), zy, w)
+    actual = knockoff_target_correlations(model, rng_moment, Z.T @ wy / w.sum(), wy, w.sum())
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1.2e-7)
+    assert rng.bit_generator.state == rng_moment.bit_generator.state
 
 
 @pytest.mark.parametrize(

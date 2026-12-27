@@ -268,9 +268,40 @@ def gaussian_knockoff_mean(Z: np.ndarray, model: GaussianKnockoffModel) -> np.nd
     return out
 
 
+def knockoff_target_correlations(
+    model: GaussianKnockoffModel,
+    rng: np.random.Generator,
+    r: np.ndarray,
+    wy: np.ndarray,
+    w_sum: float,
+) -> np.ndarray:
+    """Draw knockoff-target correlations without materializing the knockoffs.
+
+    ``Zt = Z @ M + E @ C.T`` implies ``rt = M.T @ r + C @ (E.T @ wy) / w_sum``
+    for ``wy = w * zy``. ``E`` consumes the same stream as
+    ``sample_gaussian_knockoffs``, so a seeded draw matches
+    ``weighted_corr_with_vector(Zt, zy, w)`` up to float32 rounding. ``r`` must
+    be the unclipped ``Z.T @ wy / w_sum``.
+    """
+
+    n = wy.shape[0]
+    p = model.mean_op.shape[0]
+    # Normalizing first keeps float32 safe for any weight scale.
+    wy32 = np.asarray(wy / w_sum, dtype=np.float32)
+    noise = np.zeros(p, dtype=np.float64)
+    block_size = 8192
+    for start in range(0, n, block_size):
+        stop = min(n, start + block_size)
+        E = rng.standard_normal((stop - start, p), dtype=np.float32)
+        noise += E.T @ wy32[start:stop]
+    rt = model.mean_op.T @ r + model.noise_chol @ noise
+    return np.clip(rt, -0.999999, 0.999999).astype(np.float32)
+
+
 __all__ = [
     "GaussianKnockoffModel",
     "fit_gaussian_knockoffs",
     "gaussian_knockoff_mean",
+    "knockoff_target_correlations",
     "sample_gaussian_knockoffs",
 ]

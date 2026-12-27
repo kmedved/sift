@@ -29,6 +29,7 @@ from sift.estimators.knockoffs import (
     GaussianKnockoffModel,
     fit_gaussian_knockoffs,
     gaussian_knockoff_mean,
+    knockoff_target_correlations,
     sample_gaussian_knockoffs,
 )
 from sift.selection.blocks import labels_for_columns, resolve_feature_blocks
@@ -390,7 +391,7 @@ class KnockoffStatContext:
     """Shared precomputed inputs for knockoff feature statistics."""
 
     Z: np.ndarray
-    Zt: np.ndarray
+    Zt: np.ndarray | None  # None unless the statistic needs_knockoff_matrix
     zy: np.ndarray
     w: np.ndarray
     model: GaussianKnockoffModel
@@ -412,6 +413,7 @@ class KnockoffStatSpec:
     enabled: bool = True
     needs_screening: bool = True
     allowed_options: frozenset[str] = frozenset()
+    needs_knockoff_matrix: bool = False
 
 
 def _validate_probability(value: float, name: str, *, upper_inclusive: bool = False) -> float:
@@ -1258,7 +1260,7 @@ def _build_augmented_correlation(
 
 def _build_context(
     Z: np.ndarray,
-    Zt: np.ndarray,
+    Zt: np.ndarray | None,
     zy: np.ndarray,
     w: np.ndarray,
     model: GaussianKnockoffModel,
@@ -1270,13 +1272,14 @@ def _build_context(
     build_augmented: bool = True,
     statistic_name: str = "",
     r: np.ndarray | None = None,
+    rt: np.ndarray | None = None,
     fixed_kept: np.ndarray | None = None,
     fixed_G: np.ndarray | None = None,
 ) -> KnockoffStatContext:
     r = np.asarray(weighted_corr_with_vector(Z, zy, w) if r is None else r, dtype=np.float64).ravel()
     if r.shape[0] != Z.shape[1]:
         raise ValueError("precomputed r length must match Z columns")
-    rt = np.asarray(weighted_corr_with_vector(Zt, zy, w), dtype=np.float64).ravel()
+    rt = np.asarray(weighted_corr_with_vector(Zt, zy, w) if rt is None else rt, dtype=np.float64).ravel()
     kept = (
         _pair_screen(r, rt, screen_pairs)
         if fixed_kept is None
@@ -1741,6 +1744,7 @@ _KNOCKOFF_STAT_REGISTRY: dict[str, KnockoffStatSpec] = {
         enabled=False,
         needs_screening=True,
         allowed_options=frozenset({"cv", "max_iter", "tol", "selection", "alphas", "eps", "n_alphas"}),
+        needs_knockoff_matrix=True,
     ),
     "cefsplus": KnockoffStatSpec(
         "cefsplus",
@@ -3118,7 +3122,17 @@ def select_fdr(
     offset_zero_sets_valid: list[list[int]] = []
     tested_id_sets: list[tuple[int, ...]] = []
     n_tested_per_draw: list[int] = []
-    mean_active = gaussian_knockoff_mean(Z_active, model) if n_draws_int > 1 else None
+    mean_active = None
+    if stat_spec.needs_knockoff_matrix:
+        if n_draws_int > 1:
+            mean_active = gaussian_knockoff_mean(Z_active, model)
+    else:
+        wy = w * zy
+        w_sum = float(w.sum())
+        # The knockoff mean needs raw moments; undo the clip on r where it bound.
+        r_raw = r_orig_active.copy()
+        clipped = np.abs(r_raw) >= np.float32(0.999999)
+        r_raw[clipped] = Z_active[:, clipped].T @ wy / w_sum
     active_group_codes = None if group_codes is None else group_codes[active_positions]
     fixed_kept = None
     fixed_G = None
@@ -3130,7 +3144,12 @@ def select_fdr(
 
     for draw_idx, child in enumerate(child_sequences):
         rng = np.random.default_rng(child)
-        Zt_active = sample_gaussian_knockoffs(Z_active, model, rng, mean=mean_active)
+        if stat_spec.needs_knockoff_matrix:
+            Zt_active = sample_gaussian_knockoffs(Z_active, model, rng, mean=mean_active)
+            rt_active = None
+        else:
+            Zt_active = None
+            rt_active = knockoff_target_correlations(model, rng, r_raw, wy, w_sum)
         context = _build_context(
             Z_active,
             Zt_active,
@@ -3144,6 +3163,7 @@ def select_fdr(
             build_augmented=stat_spec.needs_screening,
             statistic_name=stat_spec.name,
             r=r_orig_active,
+            rt=rt_active,
             fixed_kept=fixed_kept,
             fixed_G=fixed_G,
         )
