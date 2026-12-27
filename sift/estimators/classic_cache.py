@@ -129,9 +129,9 @@ def build_classic_cache(
 ) -> ClassicFeatureCache:
     """Build a numeric feature-side cache for classic filters.
 
-    Mean-imputes the full numeric matrix, then keeps positive-weight rows
-    (optionally subsampled) with both normalized selection weights and raw
-    MI weights. Reach for this when several 1-D targets share one numeric
+    Mean-imputes positive-weight rows before optional subsampling and
+    stores both normalized selection weights and raw MI weights.
+    Reach for this when several 1-D targets share one numeric
     ``X`` on classic mRMR or non-Gaussian JMI/JMIM. The target is not used.
     Categorical columns are rejected; unsupervised ordinal/frequency
     encoding is a later stage. The cache owns the feature values from here
@@ -145,12 +145,14 @@ def build_classic_cache(
         Numeric feature matrix. DataFrame labels are recorded;
         an unlabelled array gets ``"x0", "x1", ...`` and
         ``feature_names_are_synthetic=True``. Object, category, string, and
-        datetime-like columns are rejected. Non-finite entries are
-        mean-imputed over the full matrix before row selection.
+        datetime-like columns are rejected. Non-finite entries are filled
+        with the unweighted mean of finite values in positive-weight rows,
+        or zero if the column has no such values.
     sample_weight : ndarray of shape (n_samples,) or None, default None
         Non-negative finite row weights, ``None`` meaning unweighted.
-        Zero-weight rows are excluded. Stored both normalized (mean 1) and
-        as raw selected MI weights.
+        Zero-weight rows are excluded from both imputation and selection.
+        Retained weights are stored both normalized (mean 1) and as raw
+        selected MI weights.
     subsample : int or None, default 50000
         Maximum number of positive-weight rows to retain. ``None`` keeps
         every positive-weight row. When more rows qualify, exactly
@@ -201,9 +203,7 @@ def build_classic_cache(
     >>> select_jmi(X, y, k=1, task="regression", cache=cache, verbose=False)
     ['x1']
     """
-    from sift._impute import mean_impute
     from sift._preprocess import (
-        ensure_weights,
         extract_feature_names,
         reject_datetime_like_features,
         to_numpy,
@@ -251,34 +251,9 @@ def build_classic_cache(
         )
     _reject_duplicate_feature_names(feature_names)
 
-    X_arr = mean_impute(X_arr, copy=True)
-    weights_supplied = sample_weight is not None
-    w_norm = ensure_weights(sample_weight, n, normalize=True)
-    raw_full = (
-        None
-        if not weights_supplied
-        else ensure_weights(sample_weight, n, normalize=False)
+    X_sub, row_idx, w_sub, mi_w, subsample_applied = _prepare_classic_rows(
+        X_arr, sample_weight, subsample, random_state
     )
-    positive = np.flatnonzero(w_norm > 0.0)
-    if positive.size == 0:
-        raise ValueError("Subsample has zero total weight; check sample_weight/subsample.")
-    subsample_applied = bool(subsample is not None and positive.size > int(subsample))
-    if subsample_applied:
-        rng = np.random.default_rng(random_state)
-        row_idx = rng.choice(positive, size=int(subsample), replace=False)
-    else:
-        row_idx = positive
-    X_sub = np.array(X_arr[row_idx], dtype=np.float64, copy=True)
-    w_sub = w_norm[row_idx]
-    weight_mean = float(w_sub.mean())
-    if not np.isfinite(weight_mean) or weight_mean <= 0.0:
-        raise ValueError("Subsample has zero total weight; check sample_weight/subsample.")
-    w_sub = w_sub / weight_mean
-    if not weights_supplied:
-        mi_w = np.ones(row_idx.size, dtype=np.float64)
-    else:
-        assert raw_full is not None
-        mi_w = np.asarray(raw_full[row_idx], dtype=np.float64)
     return ClassicFeatureCache(
         X=X_sub,
         row_idx=np.asarray(row_idx, dtype=np.int64),
@@ -289,9 +264,44 @@ def build_classic_cache(
         feature_names_are_synthetic=bool(feature_names_are_synthetic),
         subsample=None if subsample is None else int(subsample),
         random_state=random_state,
-        weights_supplied=bool(weights_supplied),
+        weights_supplied=sample_weight is not None,
         subsample_applied=bool(subsample_applied),
     )
+
+
+def _prepare_classic_rows(
+    X: np.ndarray,
+    sample_weight: np.ndarray | None,
+    subsample: int | None,
+    random_state: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Impute on all positive-weight rows before the direct or cached draw."""
+    from sift._impute import mean_impute
+    from sift._preprocess import ensure_weights
+
+    n = X.shape[0]
+    w_norm = ensure_weights(sample_weight, n, normalize=True)
+    row_idx = np.flatnonzero(w_norm > 0.0)
+    if row_idx.size == 0:
+        raise ValueError("Subsample has zero total weight; check sample_weight/subsample.")
+    # Advanced indexing already makes a private copy for in-place imputation.
+    X_sub = mean_impute(X[row_idx], copy=False)
+    subsample_applied = subsample is not None and row_idx.size > subsample
+    if subsample_applied:
+        rng = np.random.default_rng(random_state)
+        draw = rng.choice(row_idx.size, size=subsample, replace=False)
+        X_sub = X_sub[draw]
+        row_idx = row_idx[draw]
+    w_sub = w_norm[row_idx]
+    weight_mean = float(w_sub.mean())
+    if not np.isfinite(weight_mean) or weight_mean <= 0.0:
+        raise ValueError("Subsample has zero total weight; check sample_weight/subsample.")
+    w_sub = w_sub / weight_mean
+    if sample_weight is None:
+        mi_w = np.ones(row_idx.size, dtype=np.float64)
+    else:
+        mi_w = ensure_weights(sample_weight, n, normalize=False)[row_idx]
+    return X_sub, row_idx, w_sub, mi_w, subsample_applied
 
 
 def validate_classic_cache_structure(

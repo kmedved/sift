@@ -20,7 +20,6 @@ from sift._preprocess import (
     check_regression_only,
     encode_categoricals,
     ensure_weights,
-    subsample_xy,
     to_numpy,
     validate_inputs,
     validate_target,
@@ -31,7 +30,7 @@ from sift._unsupervised_cat import (
     require_unsupervised_auto_k,
 )
 from sift.estimators import relevance as rel_est
-from sift.estimators.classic_cache import is_classic_cache
+from sift.estimators.classic_cache import _prepare_classic_rows, is_classic_cache
 from sift.estimators.copula import (
     FeatureCache,
     build_cache,
@@ -1538,24 +1537,15 @@ def _prepare_xy_classic(ctx: "FilterContext") -> ClassicPrepared:
         X_encoded,
         ctx.request.y,
         ctx.request.task,
+        impute=False,
     )
-    X_arr, y_arr, w, row_idx = subsample_xy(
+    X_arr, row_idx, w, mi_w, _ = _prepare_classic_rows(
         X_arr,
-        y_arr,
+        effective_weight,
         _kw(ctx, "subsample"),
         _kw(ctx, "random_state"),
-        sample_weight=effective_weight,
-        return_idx=True,
     )
-    if effective_weight is None:
-        mi_w = np.ones(row_idx.size, dtype=np.float64)
-    else:
-        raw_weight = ensure_weights(
-            effective_weight,
-            ctx.n_rows,
-            normalize=False,
-        )
-        mi_w = raw_weight[row_idx]
+    y_arr = y_arr[row_idx]
     eval_sample_weight = (
         None
         if effective_weight is None
