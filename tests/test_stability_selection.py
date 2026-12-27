@@ -13,7 +13,10 @@ from sklearn.metrics import get_scorer
 import sift
 import sift.stability as stability_module
 from sift import StabilitySelector
-from sift.sampling.stability import _stationary_block_sample
+from sift.sampling.stability import (
+    _group_subsample_indices,
+    _stationary_block_sample,
+)
 from sift.stability import _block_bootstrap_indices
 
 
@@ -72,6 +75,87 @@ def test_stability_selector_block_bootstrap_runs():
     )
     selector.fit(X, y, groups=groups, time=time)
     assert selector.n_features_selected_ > 0
+
+
+def test_group_subsample_draws_whole_groups_reproducibly():
+    groups = np.repeat(np.arange(10), [3, 7, 1, 5, 4, 6, 2, 8, 9, 5])
+    draws = list(_group_subsample_indices(groups, 20, 0.35, 0))
+    assert len(draws) == 20
+    for train, val in draws:
+        drawn = np.unique(groups[train])
+        assert len(drawn) == 3  # floor(0.35 * 10)
+        np.testing.assert_array_equal(train, np.flatnonzero(np.isin(groups, drawn)))
+        np.testing.assert_array_equal(val, np.flatnonzero(~np.isin(groups, drawn)))
+    assert len({tuple(np.unique(groups[train])) for train, _ in draws}) > 1
+    for (train, _), (again, _) in zip(draws, _group_subsample_indices(groups, 20, 0.35, 0)):
+        np.testing.assert_array_equal(train, again)
+
+    with pytest.raises(ValueError, match="at least two distinct groups"):
+        next(_group_subsample_indices(np.zeros(6), 1, 0.5, 0))
+    with pytest.raises(ValueError, match="draws no whole group out of 10"):
+        next(_group_subsample_indices(groups, 1, 0.05, 0))
+
+
+def test_group_subsample_keeps_every_class_in_classification_draws():
+    # The positive class lives in 3 of 12 groups, so about one unconstrained
+    # half-draw in ten misses it.
+    groups = np.repeat(np.arange(12), 4)
+    y = (groups < 3).astype(int)
+    unconstrained = list(_group_subsample_indices(groups, 200, 0.5, 0))
+    assert any(len(np.unique(y[train])) == 1 for train, _ in unconstrained)
+    for train, _ in _group_subsample_indices(
+        groups, 200, 0.5, 0, y=y, task="classification"
+    ):
+        assert set(y[train]) == {0, 1}
+        assert len(np.unique(groups[train])) == 6
+
+    one_group_class = (groups == 0).astype(int)
+    with pytest.raises(ValueError, match="containing every class"):
+        list(
+            _group_subsample_indices(
+                groups, 200, 0.1, 0, y=one_group_class, task="classification"
+            )
+        )
+
+
+def test_stability_selector_group_resampling_draws_whole_groups(monkeypatch):
+    rng = np.random.default_rng(0)
+    groups = np.repeat(np.arange(12), 10)
+    X = rng.normal(size=(120, 5))
+    y = X[:, 0] + rng.normal(size=120) * 0.2
+    options = dict(n_bootstrap=6, alpha=0.05, random_state=0, n_jobs=1, verbose=False)
+
+    drawn = []
+    original = StabilitySelector._fit_single_stability_run
+
+    def spy(self, X_scaled, y, sample_weight, train_idx, seed):
+        drawn.append(np.asarray(train_idx))
+        return original(self, X_scaled, y, sample_weight, train_idx, seed)
+
+    monkeypatch.setattr(StabilitySelector, "_fit_single_stability_run", spy)
+    selector = StabilitySelector(resample="groups", sample_frac=0.25, **options)
+    selector.fit(X, y, groups=groups)
+    assert len(drawn) == 6
+    for train in drawn:
+        kept = np.unique(groups[train])
+        assert len(kept) == 3
+        np.testing.assert_array_equal(train, np.flatnonzero(np.isin(groups, kept)))
+    assert 0 in selector.selected_features_
+    configured = selector.result_view_.reproducibility_()["configuration"]["configured"]
+    assert configured["resample"] == "groups"
+
+    with pytest.raises(ValueError, match="resample='groups' requires groups"):
+        StabilitySelector(resample="groups", **options).fit(X, y)
+    with pytest.raises(ValueError, match="resample must be 'auto' or 'groups'"):
+        StabilitySelector(resample="blocks", **options).fit(X, y, groups=groups)
+
+    # The default is the row draw it always was, with or without groups.
+    default = StabilitySelector(**options).fit(X, y, groups=groups)
+    explicit = StabilitySelector(resample="auto", **options).fit(X, y)
+    np.testing.assert_array_equal(
+        default.selection_frequencies_, explicit.selection_frequencies_
+    )
+    assert not np.array_equal(default.coef_bootstrap_, selector.coef_bootstrap_)
 
 
 def test_stationary_block_sample_wraps_right_edge():

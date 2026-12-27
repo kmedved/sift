@@ -27,10 +27,13 @@ from sift._selector_compat import (
     validate_fit_matrix,
     validate_output_order,
 )
-from sift.sampling.stability import _block_bootstrap_indices
+from sift.sampling.stability import (
+    _block_bootstrap_indices,
+    _group_subsample_indices,
+)
 
 
-_RESAMPLE_MODES = frozenset({"half", "bootstrap", "blocks"})
+_RESAMPLE_MODES = frozenset({"half", "bootstrap", "blocks", "groups"})
 _AGGREGATIONS = frozenset({None, "frequency", "evalues"})
 _BLOCK_METHODS = frozenset({"moving", "circular", "stationary"})
 _EVALUE_DEFAULT_RESAMPLE = "half"
@@ -447,6 +450,26 @@ def _proxy_matrix_is_numeric(X: Any) -> bool:
     return True
 
 
+def _class_labels(selector: Any, y: Any) -> np.ndarray | None:
+    """Return ``y`` when every whole-group draw must contain each of its labels.
+
+    A two-valued target always counts. A target with more values counts only
+    when the base declares ``task="classification"``, so an integer regression
+    target is not mistaken for class labels.
+    """
+    if y is None:
+        return None
+    labels = np.asarray(y)
+    if labels.ndim != 1:
+        return None
+    if (
+        getattr(selector, "task", None) == "classification"
+        or pd.unique(labels).size == 2
+    ):
+        return labels
+    return None
+
+
 def _spawn_resample_rngs(random_state: int, n_resamples: int) -> list[np.random.Generator]:
     sequence = np.random.SeedSequence(int(random_state))
     return [np.random.default_rng(child) for child in sequence.spawn(int(n_resamples))]
@@ -463,6 +486,12 @@ class Stabilized(SelectorMixin, BaseEstimator):
     ``resample="half"`` draws without replacement. ``resample="bootstrap"``
     draws with replacement. ``resample="blocks"`` uses the existing
     group/time block-bootstrap helper, which draws blocks with replacement.
+    ``resample="groups"`` draws whole groups without replacement, each with
+    all of its rows. The other schemes keep every group in every draw, so on
+    panel data a column that is constant within an entity looks stable; a
+    group draw varies which entities are present. When ``y`` holds class
+    labels (two distinct values, or a base with ``task="classification"``), a
+    group draw that misses a class is redrawn, up to 10 attempts.
     The similarly named ``sift.sampling.stability._bootstrap_indices`` helper
     is a subsample *without* replacement and is not used for
     ``resample="bootstrap"``.
@@ -513,17 +542,20 @@ class Stabilized(SelectorMixin, BaseEstimator):
         Number of row resamples in frequency mode. In ``aggregation="evalues"``
         this becomes ``KnockoffSelector.n_draws`` when that base has
         ``n_draws <= 1``; otherwise it must equal the base ``n_draws``.
-    resample : {"half", "bootstrap", "blocks"}, default="half"
+    resample : {"half", "bootstrap", "blocks", "groups"}, default="half"
         Row scheme in frequency mode. ``"half"`` is without replacement,
-        ``"bootstrap"`` is with replacement, and ``"blocks"`` requires both
-        ``groups`` and ``time`` at fit time. Ignored only when it remains
+        ``"bootstrap"`` is with replacement, ``"blocks"`` requires both
+        ``groups`` and ``time`` at fit time, and ``"groups"`` requires
+        ``groups`` and draws whole groups. Ignored only when it remains
         ``"half"`` under ``aggregation="evalues"``; other values raise.
     threshold : float, default=0.6
         Minimum selection frequency in frequency mode, in ``[0, 1]``. Must
         remain ``0.6`` under ``aggregation="evalues"``.
     sample_frac : float or None, default=None
         Fraction of rows drawn per resample. ``None`` resolves to ``0.5`` for
-        ``"half"`` and ``1.0`` for ``"bootstrap"`` and ``"blocks"``. Must stay
+        ``"half"`` and ``"groups"`` and ``1.0`` for ``"bootstrap"`` and
+        ``"blocks"``. For ``"groups"`` it is the fraction of groups:
+        ``floor(sample_frac * n_groups)`` whole groups are drawn. Must stay
         ``None`` under ``aggregation="evalues"``.
     aggregation : {None, "frequency", "evalues"}, default=None
         ``None`` and ``"frequency"`` count resample support. ``"evalues"``
@@ -589,7 +621,8 @@ class Stabilized(SelectorMixin, BaseEstimator):
     receive them as a named frame or a ``feature_names`` argument; generic
     ndarray selectors keep the original array container. ``groups``/``time`` are consumed by
     ``resample="blocks"`` (with ``min_oob=0``, because this wrapper never uses
-    OOB rows) or forwarded to bases that accept them. Fixed-k SIFT filters and
+    OOB rows), ``groups`` by ``resample="groups"``, or forwarded to bases that
+    accept them. Fixed-k SIFT filters and
     ``KnockoffSelector`` reject unused row context. Sample weights are sliced
     onto the same resample indices when the base, or a nested sklearn
     ``estimator`` behind ``**fit_params``, names ``sample_weight``.
@@ -685,8 +718,9 @@ class Stabilized(SelectorMixin, BaseEstimator):
             ``fit`` accepts them; unused weights raise.
         groups : array-like, optional
             Group labels supplied at fit/routing time. Required with ``time``
-            for ``resample="blocks"``. Forwarded only to bases that consume
-            row context.
+            for ``resample="blocks"`` and on their own for
+            ``resample="groups"``. Forwarded only to bases that consume row
+            context.
         time : array-like, optional
             Time values supplied at fit/routing time, under the same rules.
         feature_names : ordered iterable of hashable labels, optional
@@ -866,7 +900,9 @@ class Stabilized(SelectorMixin, BaseEstimator):
     def _validate_runtime_params(self) -> None:
         _strict_int(self.n_resamples, name="n_resamples", minimum=1)
         if self.resample not in _RESAMPLE_MODES:
-            raise ValueError("resample must be 'half', 'bootstrap', or 'blocks'")
+            raise ValueError(
+                "resample must be 'half', 'bootstrap', 'blocks', or 'groups'"
+            )
         threshold = _strict_float(self.threshold, name="threshold")
         if not 0.0 <= threshold <= 1.0:
             raise ValueError("threshold must be a finite value in [0, 1]")
@@ -899,7 +935,7 @@ class Stabilized(SelectorMixin, BaseEstimator):
     def _resolved_sample_frac(self) -> float:
         if self.sample_frac is not None:
             return float(self.sample_frac)
-        return 0.5 if self.resample == "half" else 1.0
+        return 0.5 if self.resample in ("half", "groups") else 1.0
 
     def _validate_row_context(self, sample_weight, groups, time, aggregation: str):
         if aggregation == "evalues":
@@ -931,7 +967,13 @@ class Stabilized(SelectorMixin, BaseEstimator):
             used_groups = True
             used_time = True
         else:
-            if groups is not None:
+            if self.resample == "groups":
+                if groups is None:
+                    raise ValueError(
+                        "resample='groups' requires groups at fit time"
+                    )
+                used_groups = True
+            elif groups is not None:
                 if not _base_consumes_row_context(self.selector, "groups"):
                     raise ValueError(
                         "groups was supplied but not used: resample "
@@ -1108,8 +1150,22 @@ class Stabilized(SelectorMixin, BaseEstimator):
             extra_metadata=knockoff_meta,
         )
 
-    def _draw_indices(self, rng: np.random.Generator, n: int, groups, time) -> np.ndarray:
+    def _draw_indices(
+        self, rng: np.random.Generator, n: int, groups, time, class_labels=None
+    ) -> np.ndarray:
         frac = self._resolved_sample_frac()
+        if self.resample == "groups":
+            train_idx, _ = next(
+                _group_subsample_indices(
+                    groups,
+                    1,
+                    frac,
+                    rng,
+                    y=class_labels,
+                    task="regression" if class_labels is None else "classification",
+                )
+            )
+            return train_idx
         if self.resample == "half":
             size = max(1, min(n, int(n * frac)))
             return rng.choice(n, size=size, replace=False).astype(np.int64, copy=False)
@@ -1132,7 +1188,9 @@ class Stabilized(SelectorMixin, BaseEstimator):
         return np.asarray(train_idx, dtype=np.int64)
 
     def _fit_frequency(self, X, y, *, sample_weight, groups, time, names) -> None:
-        protect_inner_cv = self.resample != "half" and _base_has_inner_row_cv(self.selector)
+        protect_inner_cv = self.resample in ("bootstrap", "blocks") and (
+            _base_has_inner_row_cv(self.selector)
+        )
         if protect_inner_cv and not _base_accepts_sample_weight(self.selector):
             drawn = "blocks of rows" if self.resample == "blocks" else "rows"
             raise ValueError(
@@ -1198,6 +1256,7 @@ class Stabilized(SelectorMixin, BaseEstimator):
                 f"Stabilized({type(self.selector).__name__}): {n_resamples} "
                 f"{self.resample} resamples, threshold={float(self.threshold)}"
             )
+        class_labels = _class_labels(self.selector, y) if self.resample == "groups" else None
         completed = 0
         row_counts: list[int] = []
         unique_counts: list[int] = []
@@ -1205,7 +1264,7 @@ class Stabilized(SelectorMixin, BaseEstimator):
         base_used: list[int] = []
         missing_base_used = False
         for i, rng in enumerate(rngs):
-            idx = self._draw_indices(rng, n, groups, time)
+            idx = self._draw_indices(rng, n, groups, time, class_labels)
             row_counts.append(int(np.asarray(idx).size))
             unique_counts.append(int(np.unique(idx).size))
             if protect_inner_cv:
@@ -1502,15 +1561,17 @@ class Stabilized(SelectorMixin, BaseEstimator):
             _base_consumes_row_context(self.selector, "groups")
             or _base_consumes_row_context(self.selector, "time")
         ):
+            names = ("time",) if self.resample == "groups" else ("groups", "time")
             unsupported = [
                 name
-                for name in ("groups", "time")
+                for name in names
                 if routing.fit.requests.get(name) not in (None, False)
             ]
             if unsupported:
                 raise ValueError(
                     "Stabilized can request groups/time metadata only when "
-                    "resample='blocks' or the base selector consumes row context"
+                    "resample='blocks', groups when resample='groups', or when "
+                    "the base selector consumes row context"
                 )
         if (
             not _base_accepts_sample_weight(self.selector)

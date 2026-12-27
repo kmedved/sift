@@ -5,7 +5,7 @@ import inspect
 import numbers
 import numpy as np
 import pandas as pd
-from typing import Optional, List, Tuple, Union
+from typing import Literal, Optional, List, Tuple, Union
 import warnings
 
 from sklearn import config_context
@@ -161,6 +161,7 @@ def _require_fit_target_shape(y, n_rows: int) -> None:
 from sift.sampling.stability import (
     _block_bootstrap_indices,
     _bootstrap_indices,
+    _group_subsample_indices,
 )
 
 
@@ -211,7 +212,9 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
     n_bootstrap : int, default=50
         Number of bootstrap iterations.
     sample_frac : float, default=0.5
-        Fraction of data to use in each bootstrap sample.
+        Fraction of data to use in each bootstrap sample. With
+        ``resample="groups"`` it is the fraction of groups instead:
+        ``floor(sample_frac * n_groups)`` whole groups are drawn.
     threshold : float, default=0.6
         Minimum selection frequency to keep a feature.
     alpha : float, optional
@@ -240,6 +243,15 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         bootstrap used without that row context.
     block_method : {'moving', 'circular', 'stationary'}, default='moving'
         Block bootstrap flavor for the same path.
+    resample : {'auto', 'groups'}, default='auto'
+        Which rows each bootstrap fit sees. ``'auto'`` draws rows: the block
+        bootstrap when ``fit`` receives both ``groups`` and ``time``, the
+        i.i.d. bootstrap otherwise, so ``groups`` alone leaves every group in
+        every draw. ``'groups'`` requires ``groups`` at ``fit`` and draws
+        whole groups without replacement, each with all of its rows; ``time``
+        then only orders the alpha search. Use it for panel data with
+        entity-level effects, where a column that is constant within an
+        entity survives every row draw and so looks stable.
     use_smart_sampler : bool, default=False
         Whether to subsample rows before stability selection.
         ``sift.smart_sample`` draws them once (by default a uniform random
@@ -366,6 +378,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         penalty: Optional[float] = None,
         output_order: str = "original",
         store_proxies: bool = False,
+        resample: Literal["auto", "groups"] = "auto",
     ):
         self.n_bootstrap = n_bootstrap
         self.sample_frac = sample_frac
@@ -389,6 +402,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         self.callback = callback
         self.penalty = penalty
         self.store_proxies = store_proxies
+        self.resample = resample
 
     def fit(
         self,
@@ -415,6 +429,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             Sample weights.
         groups : array, optional
             Group labels. If provided with time, uses block bootstrap.
+            Required for ``resample="groups"``, which draws whole groups.
         time : array, optional
             Time values. If provided with groups, uses block bootstrap.
         feature_names : ordered iterable of hashable labels, optional
@@ -552,6 +567,8 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
     def _prepare_stability_fit(self, X, y, sample_weight, groups, time, feature_names):
         # Input validation
         self._validate_runtime_params()
+        if self.resample == "groups" and groups is None:
+            raise ValueError("resample='groups' requires groups at fit time")
         if self.random_state is None:
             self._actual_random_state_ = int(np.random.SeedSequence().generate_state(1)[0])
         else:
@@ -641,6 +658,20 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         return getattr(self, "_actual_random_state_", self.random_state)
 
     def _make_stability_split_iterator(self, n: int, y, groups, time):
+        if self.resample == "groups":
+            if self.verbose:
+                logger.info(
+                    f"Using whole-group subsampling (sample_frac={self.sample_frac})"
+                )
+            return _group_subsample_indices(
+                groups,
+                self.n_bootstrap,
+                self.sample_frac,
+                self._random_seed_for_fit(),
+                y=y if self.task == "classification" else None,
+                task=self.task,
+            )
+
         use_block = groups is not None and time is not None
         if use_block:
             if self.verbose:
@@ -1471,6 +1502,11 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 f"Got '{self.block_method}'."
             )
 
+        if self.resample not in ("auto", "groups"):
+            raise ValueError(
+                f"resample must be 'auto' or 'groups'. Got '{self.resample}'."
+            )
+
         if self.parallel_backend is not None and self.parallel_backend not in ("threads", "processes"):
             raise ValueError(
                 "parallel_backend must be one of 'threads', 'processes', or None. "
@@ -1959,7 +1995,8 @@ def stability_regression(
     **kwargs
         ``sample_weight``, ``groups`` and ``time`` are forwarded to ``fit``
         (supplying both ``groups`` and ``time`` switches on the block
-        bootstrap); ``return_indices`` selects the return kind; every other
+        bootstrap; ``resample="groups"`` with ``groups`` draws whole groups
+        instead); ``return_indices`` selects the return kind; every other
         keyword must be a ``StabilitySelector`` constructor option and is
         passed through unchanged. The ones that matter most here are
         ``threshold`` (default 0.6, the minimum selection frequency),
@@ -2055,7 +2092,8 @@ def stability_classif(
     **kwargs
         ``sample_weight``, ``groups`` and ``time`` are forwarded to ``fit``
         (supplying both ``groups`` and ``time`` switches on the block
-        bootstrap); ``return_indices`` selects the return kind; every other
+        bootstrap; ``resample="groups"`` with ``groups`` draws whole groups
+        instead); ``return_indices`` selects the return kind; every other
         keyword must be a ``StabilitySelector`` constructor option and is
         passed through unchanged. The ones that matter most here are
         ``threshold`` (default 0.6, the minimum selection frequency),
