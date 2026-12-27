@@ -618,6 +618,25 @@ def test_knockoff_pair_table_seqstep_hand_computation():
     assert capped_diag["selected"].tolist() == [True, False, False]
 
 
+def test_knockoff_path_later_signals_cannot_justify_a_capped_discovery():
+    pairs = np.arange(10)
+    selected, diag = auto_k_knockoff._knockoff_prefix_table(
+        pairs, np.ones(10), pairs, pairs, q=0.1, max_k=1
+    )
+    assert selected.size == 0
+    assert not diag["selected"].any()
+    np.testing.assert_allclose(diag["fdp_hat"], 1 / np.arange(1, 11))
+
+
+def test_knockoff_path_rank_cap_counts_knockoff_wins():
+    # Ranks 2 and 5 pass, but the knockoff at rank 3 counts toward the cap.
+    selected, diag = auto_k_knockoff._knockoff_prefix_table(
+        np.array([0, 1, 7, 3, 4]), np.ones(5), np.arange(5), np.arange(5), q=0.5, max_k=4
+    )
+    assert selected.tolist() == [0, 1]
+    assert diag["selected"].tolist() == [True, True, False, False, False]
+
+
 def test_stability_pi_threshold_uses_phi_null_guard():
     paths = [
         np.array([0, 1], dtype=np.int64),

@@ -209,16 +209,17 @@ def _knockoff_prefix_table(
     rows = []
     pos = 0
     neg = 0
-    selected_pair_order: list[int] = []
+    cutoff = 0
     ordered = sorted(first_seen.items(), key=lambda item: (item[1][0], item[0]))
-    fdp_values = []
     for rank, (pair_id, (entry_step, label, gain)) in enumerate(ordered, start=1):
         if label > 0:
             pos += 1
         else:
             neg += 1
         fdp_hat = (1.0 + neg) / max(1, pos)
-        fdp_values.append(fdp_hat)
+        # Later ranks remain diagnostic but cannot justify a shorter selection.
+        if rank <= max_k and fdp_hat <= q:
+            cutoff = rank
         kept_pos = int(kept_arr[pair_id])
         rows.append(
             {
@@ -233,23 +234,11 @@ def _knockoff_prefix_table(
             }
         )
 
-    if rows:
-        eligible = [i for i, fdp_hat in enumerate(fdp_values) if fdp_hat <= float(q)]
-        cutoff = max(eligible) if eligible else -1
-        for i, row in enumerate(rows):
-            is_selected = bool(i <= cutoff and int(row["label"]) > 0)
-            row["selected"] = is_selected
-            if is_selected:
-                selected_pair_order.append(int(row["pair_position"]))
-    selected_pair_order = selected_pair_order[: int(max_k)]
-    selected_pair_set = set(selected_pair_order)
+    selected_valid = []
     for row in rows:
-        row["selected"] = bool(row.get("selected", False) and int(row["pair_position"]) in selected_pair_set)
-    selected_valid = (
-        kept_arr[np.asarray(selected_pair_order, dtype=np.int64)]
-        if selected_pair_order
-        else np.empty(0, dtype=np.int64)
-    )
+        row["selected"] = row["rank"] <= cutoff and row["label"] > 0
+        if row["selected"]:
+            selected_valid.append(row["feature_index_valid"])
     diag = pd.DataFrame(rows)
     if diag.empty:
         diag = pd.DataFrame(
@@ -265,7 +254,7 @@ def _knockoff_prefix_table(
                 "selected",
             ]
         )
-    return selected_valid.astype(np.int64), diag
+    return np.asarray(selected_valid, dtype=np.int64), diag
 
 
 def _draw_knockoff_path(
@@ -363,9 +352,9 @@ def select_k_knockoff_path(
     config : AutoKConfig
         Must have ``k_method='knockoff_path'``. Reads ``knockoff_q``,
         ``knockoff_draws``, ``knockoff_s_method``, ``random_state``, and
-        ``max_k`` (which caps both the joint path depth and the returned set
-        size). ``knockoff_return`` is honored one level up, by the
-        orchestrator. ``min_k`` is not applied: an empty set is a valid answer.
+        ``max_k`` (which limits joint path depth and caps the first-entry
+        ranks eligible for selection). The orchestrator handles
+        ``knockoff_return``. An empty set is valid even when ``min_k`` is positive.
     top_m : int
         Number of original/knockoff *pairs* kept by the pair-symmetric screen,
         clamped to the cache width. The screen ranks pairs by
@@ -377,7 +366,7 @@ def select_k_knockoff_path(
     selected : ndarray of int64
         Selected original features in cache-valid coordinates (columns of
         ``cache.Z``, so indices into ``cache.valid_cols``). Empty when the
-        running FDP estimate never reaches ``knockoff_q``.
+        running FDP estimate never reaches ``knockoff_q`` within the rank cap.
     selected_count : int
         ``len(selected)``; the k this rule reports.
     diagnostics : DataFrame
@@ -415,11 +404,12 @@ def select_k_knockoff_path(
     the joint path and ``L_j`` is +1 when that member was the original.
     Ordering pairs by ``e_j`` and applying Selective SeqStep+ to
     ``FDP_hat(i) = (1 + #{L = -1, rank <= i}) / max(1, #{L = +1, rank <= i})``
-    gives the largest ``i`` with ``FDP_hat(i) <= knockoff_q``; the selected
-    originals are the ``L = +1`` pairs at or before it. FDR control applies to
+    gives the largest ``i <= max_k`` with ``FDP_hat(i) <= knockoff_q``. Both
+    originals and knockoffs count toward this rank cap. The selected originals
+    are the ``L = +1`` pairs at or before the cutoff. FDR control applies to
     that set, up to the second-order copula approximation of the knockoff
-    construction, and note that reaching a small q needs enough positives
-    before the first negative -- at ``q=0.2`` at least five. Correlation
+    construction. At ``q=0.2``, even a path of all original wins needs at
+    least five eligible ranks to make a discovery. Correlation
     pruning is hard-disabled for the joint run because dropping one member of
     a pair would destroy exchangeability, and exact ties between an original
     and its knockoff neutralize the whole pair instead of resolving
