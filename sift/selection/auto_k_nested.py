@@ -143,15 +143,12 @@ def select_k_nested(
         w_train = split_weights(w_arr, train_idx, "train")
         w_val = split_weights(w_arr, val_idx, "validation")
         if fold.prefix_sizes is not None:
+            # Block widths already include the forced columns.
             sizes = [int(w) for w in fold.prefix_sizes if int(w) > 0]
-            fold_max = min(max_k, len(sizes))
-            fold_min = max(1, min(min_k, fold_max)) if fold_max else 0
-            fold_grid = [k for k in k_grid if fold_min <= int(k) <= fold_max]
-            k_grid_eval = [int(sizes[int(k) - 1]) for k in fold_grid]
+            width_by_k = {k: sizes[k - 1] for k in k_grid if k <= len(sizes)}
         else:
-            fold_grid = k_grid
-            k_grid_eval = k_grid
-        if not fold_grid:
+            width_by_k = {k: fold.n_include_features + k for k in k_grid}
+        if not width_by_k:
             continue
 
         split_scores = evaluate_numeric_prefixes(
@@ -163,33 +160,20 @@ def select_k_nested(
             w_val,
             task=task,
             metric=metric,
-            k_grid=k_grid_eval,
+            k_grid=list(width_by_k.values()),
             sample_weight_supplied=sample_weight_supplied,
         )
-        if fold.prefix_sizes is not None:
-            size_to_step = {int(sizes[int(k) - 1]): int(k) for k in fold_grid}
-            split_scores = {
-                size_to_step.get(int(raw), int(raw)): score
-                for raw, score in split_scores.items()
-            }
 
-        for k, score in split_scores.items():
-            all_scores.setdefault(int(k), []).append(score)
-            if fold.prefix_sizes is not None and int(k) > 0:
-                sizes = [int(w) for w in fold.prefix_sizes if int(w) > 0]
-                if sizes and (
-                    fold.path_parents is not None
-                    or sizes[-1] == len(fold.feature_path)
-                ):
-                    raw_k = int(sizes[min(int(k), len(sizes)) - 1])
-                else:
-                    raw_k = int(fold.n_include_features) + int(k)
-            else:
-                raw_k = int(k)
-            end = min(raw_k, len(fold.feature_path))
+        for k, width in width_by_k.items():
+            score = split_scores[width]
+            all_scores[k].append(score)
+            end = min(width, len(fold.feature_path))
             if fold.path_parents is not None:
                 reported = tuple(dict.fromkeys(fold.path_parents[:end]))
             else:
+                if fold.prefix_sizes is not None and sizes[-1] != len(fold.feature_path):
+                    # A collapsed path lists one name per discovery.
+                    end = fold.n_include_features + k
                 reported = tuple(fold.feature_path[:end])
             fold_rows.append(
                 {
