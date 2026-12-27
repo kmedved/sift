@@ -149,14 +149,18 @@ class AutoKConfig:
         ``'k_posterior'`` runs.
     n_eff_mode : str or float, default 'auto'
         Effective sample size rule: ``'auto'``, ``'kish'``, ``'weight_sum'``,
-        ``'cluster'``, or a finite float > 1. ``'auto'`` means Kish
-        ``(sum w)^2 / sum w^2`` for the Auto-K v2 rules and for EBIC/RIC, and
-        the weight sum otherwise. ``'cluster'`` is for panels whose rows
-        repeat within ``groups``: it keeps the Kish size (or
-        ``objective_n_eff``) and divides each path gain by that step's
-        cluster-robust design effect, reported as ``cluster_deff``. It needs
-        ``groups`` with at least two levels, a 1-D target, and one column per
-        path step, and applies to the Gaussian CEFS+ path-gain rules only.
+        ``'cluster'``, or a finite float > 1. ``'cluster'`` is for panels
+        whose rows repeat within ``groups``: it keeps the Kish size
+        ``(sum w)^2 / sum w^2`` (or ``objective_n_eff``) and divides each path
+        gain by that step's cluster-robust design effect, reported as
+        ``cluster_deff``. It applies to the Gaussian CEFS+ path-gain rules
+        and needs ``groups`` with at least two levels and no missing labels,
+        a 1-D target, and one column per path step; anything else raises.
+        ``'auto'`` does the same whenever ``groups`` is given and those
+        conditions hold. Otherwise it means Kish for the Auto-K v2 rules and
+        for EBIC/RIC, and the weight sum for the other penalties. Pass
+        ``'kish'``, ``'weight_sum'``, a number, or ``objective_n_eff`` to
+        treat grouped rows as independent.
     alpha : float, default 0.05
         Level in (0, 1) for ``'chi2_stop'``, for ``'forward_stop'`` (read as
         a ForwardStop FDR level), and for ``'perm_gap'`` with

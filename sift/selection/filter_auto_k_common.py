@@ -227,9 +227,10 @@ def _conditioning_valid_sets(cache, unused: dict | None) -> tuple[np.ndarray | N
 
 
 def _cluster_design_effects(
-    cache, y, path_valid: np.ndarray, groups, *, include_valid: np.ndarray | None = None
-) -> tuple[np.ndarray, int]:
-    """Return the cluster design effect of each path step and the cluster count.
+    cache, y, path_valid: np.ndarray, codes: np.ndarray, n_clusters: int, *,
+    include_valid: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return the cluster design effect of each path step.
 
     Step ``t`` adds the feature direction ``q_t``, orthogonal under the row
     weights to the include columns and earlier steps, and leaves the target
@@ -238,22 +239,9 @@ def _cluster_design_effects(
     row-independent variance, ``G/(G-1) * sum_g (sum_{i in g} s_i)^2 / sum_i s_i^2``,
     floored at 1 so grouping never adds evidence.
     """
-    if groups is None:
-        raise ValueError("n_eff_mode='cluster' requires groups")
-    codes, _levels = pd.factorize(_cache_aligned_metadata(cache, groups, "groups"))
-    if np.any(codes < 0):
-        raise ValueError("n_eff_mode='cluster' requires groups without missing values")
-    w = np.asarray(cache.sample_weight, dtype=np.float64).reshape(-1)
-    n_clusters = int(np.unique(codes[w > 0.0]).size)
-    if n_clusters < 2:
-        raise ValueError(
-            "n_eff_mode='cluster' requires at least 2 groups with positive weight; "
-            f"got {n_clusters}"
-        )
-
     n_include = 0 if include_valid is None else int(include_valid.size)
     cols = path_valid if n_include == 0 else np.concatenate([include_valid, path_valid])
-    root_w = np.sqrt(w)
+    root_w = np.sqrt(np.asarray(cache.sample_weight, dtype=np.float64).reshape(-1))
     # QR of the sqrt(w)-scaled columns is weighted Gram-Schmidt in path order.
     Q, _r = np.linalg.qr(np.asarray(cache.Z[:, cols], dtype=np.float64) * root_w[:, None])
     resid = root_w * _cache_target_ranks(cache, y)
@@ -270,13 +258,17 @@ def _cluster_design_effects(
             deff[t - n_include] = max(
                 1.0, small_sample * float(cluster_sums @ cluster_sums) / row_ss
             )
-    return deff, n_clusters
+    return deff
 
 
 def _cluster_deflated_objective(
     cache, y, path_indices, objective, config: AutoKConfig, *, groups, unused: dict | None = None
 ) -> tuple[np.ndarray, AutoKConfig, dict | None]:
-    """Apply ``n_eff_mode='cluster'`` to a built path; otherwise change nothing.
+    """Make a built path's gains cluster-robust when the config and data allow.
+
+    ``n_eff_mode='cluster'`` always applies and raises when it cannot;
+    ``'auto'`` applies when ``groups`` is given and the path supports it, unless
+    ``objective_n_eff`` fixes the size. Every other case changes nothing.
 
     Returns the objective with every step gain divided by its design effect,
     the config the count rule should read (Kish size, since the gains already
@@ -284,23 +276,40 @@ def _cluster_deflated_objective(
     """
     from sift.selection.conditioning import map_original_to_valid
 
-    if config.n_eff_mode != "cluster":
+    required = config.n_eff_mode == "cluster"
+    automatic = (
+        config.n_eff_mode == "auto" and config.objective_n_eff is None and groups is not None
+    )
+    if not (required or automatic):
         return objective, config, None
+    if groups is None:
+        raise ValueError("n_eff_mode='cluster' requires groups")
     path_valid = map_original_to_valid(
         path_indices, cache.valid_cols, feature_names=None, label="path", missing="drop"
     )
-    objective = np.asarray(objective, dtype=np.float64).reshape(-1)
+    codes, _levels = pd.factorize(_cache_aligned_metadata(cache, groups, "groups"))
+    n_clusters = int(np.unique(codes[np.asarray(cache.sample_weight).reshape(-1) > 0.0]).size)
     y_arr = np.asarray(y)
-    if (y_arr.ndim == 2 and y_arr.shape[1] > 1) or path_valid.size != objective.size:
-        raise ValueError(
-            "n_eff_mode='cluster' supports a 1-D target and one column per path step; "
+    unsupported = None
+    if (y_arr.ndim == 2 and y_arr.shape[1] > 1) or path_valid.size != np.size(objective):
+        unsupported = (
+            "supports a 1-D target and one column per path step; "
             "2-D y and multi-column feature_blocks are not supported"
         )
+    elif np.any(codes < 0):
+        unsupported = "requires groups without missing values"
+    elif n_clusters < 2:
+        unsupported = f"requires at least 2 groups with positive weight; got {n_clusters}"
+    if unsupported is not None:
+        if required:
+            raise ValueError(f"n_eff_mode='cluster' {unsupported}")
+        return objective, config, None
     include_valid, _pool = _conditioning_valid_sets(cache, unused)
-    deff, n_clusters = _cluster_design_effects(
-        cache, y, path_valid, groups, include_valid=include_valid
+    deff = _cluster_design_effects(
+        cache, y, path_valid, codes, n_clusters, include_valid=include_valid
     )
-    deflated = np.cumsum(np.diff(objective, prepend=0.0) / deff)
+    gains = np.diff(np.asarray(objective, dtype=np.float64).reshape(-1), prepend=0.0)
+    deflated = np.cumsum(gains / deff)
     return (
         deflated,
         replace(config, n_eff_mode="kish"),

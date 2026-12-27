@@ -1109,7 +1109,7 @@ def test_cluster_design_effects_match_the_sandwich_definition():
     weights = np.random.default_rng(1).uniform(0.5, 2.0, size=y.size)
     cache = build_cache(X, sample_weight=weights, subsample=None)
     include, path = np.array([4]), np.array([2, 0, 3])
-    deff, n_clusters = _cluster_design_effects(cache, y, path, groups, include_valid=include)
+    deff = _cluster_design_effects(cache, y, path, groups, 12, include_valid=include)
 
     Z, w = cache.Z.astype(float), cache.sample_weight.astype(float)
     zy = auto_k_xfit._cache_target_ranks(cache, y).astype(float)
@@ -1124,25 +1124,26 @@ def test_cluster_design_effects_match_the_sandwich_definition():
         score = w * residual(Z[:, col], before) * residual(zy, [*before, col])
         by_group = pd.Series(score).groupby(groups).sum().to_numpy()
         expected.append(max(1.0, 12 / 11 * np.sum(by_group**2) / np.sum(score**2)))
-    assert n_clusters == 12
     assert max(expected) > 1.5
     np.testing.assert_allclose(deff, expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("k_method", ["auto", "chi2_stop", "forward_stop", "k_posterior"])
-def test_cluster_n_eff_mode_controls_a_clustered_null(k_method):
+def test_groups_make_auto_k_cluster_robust_unless_opted_out(k_method):
     X, y, groups = _clustered_null_panel()
 
-    def run(mode):
-        config = AutoKConfig(k_method=k_method, min_k=0, max_k=30, n_eff_mode=mode)
+    def run(mode, **fields):
+        config = AutoKConfig(k_method=k_method, min_k=0, max_k=30, n_eff_mode=mode, **fields)
         return select_cefsplus(
             X, y, k="auto", groups=groups, subsample=None, auto_k_config=config,
             return_result=True, verbose=False,
         )
 
-    naive, robust = run("auto"), run("cluster")
+    naive, robust = run("kish"), run("auto")
     assert len(naive.selected_features) >= 5
     assert len(robust.selected_features) <= 1
+    assert run("cluster").selected_features == robust.selected_features
+    assert run("auto", objective_n_eff=y.size).selected_features == naive.selected_features
     assert "cluster_deff" not in naive.diagnostics_["auto_k_diagnostics"]
     summary = robust.diagnostics_["auto_k"]
     assert (summary["n_eff_mode"], summary["n_clusters"]) == ("cluster", 80)
@@ -1153,6 +1154,28 @@ def test_cluster_n_eff_mode_controls_a_clustered_null(k_method):
     np.testing.assert_allclose(
         np.cumsum(gains * diag["cluster_deff"]), raw["objective"], rtol=1e-9
     )
+
+
+def test_automatic_cluster_gains_fall_back_where_unsupported():
+    X, _, groups = _clustered_null_panel(n_groups=10, size=10, p=6)
+    y = X["f0"].to_numpy() + np.random.default_rng(2).normal(size=groups.size)
+    missing = np.where(groups == 0, np.nan, groups)
+    blocks = {"a": ["f0", "f1"], "b": ["f2", "f3"], "c": ["f4", "f5"]}
+    for select, target, labels, kwargs in (
+        (select_cefsplus, np.column_stack([y, X["f0"]]), groups, {}),
+        (select_cefsplus, y, groups, {"feature_blocks": blocks}),
+        (select_cefsplus, y, np.zeros(y.size), {}),
+        (select_cefsplus, y, missing, {}),
+        (select_cefsplus_binary, (y > 0).astype(int), groups, {}),
+    ):
+        grouped, ungrouped = (
+            select(X, target, k="auto", groups=g, return_result=True, verbose=False, **kwargs)
+            for g in (labels, None)
+        )
+        assert grouped.selected_features == ungrouped.selected_features
+        pd.testing.assert_frame_equal(
+            grouped.diagnostics_["auto_k_diagnostics"], ungrouped.diagnostics_["auto_k_diagnostics"]
+        )
 
 
 def test_cluster_n_eff_mode_rejects_unsupported_inputs():

@@ -1371,7 +1371,9 @@ def select_cefsplus(
         Group labels for ``within`` demeaning and for auto-k validation
         splits, or the name of a DataFrame column to use as such (the column
         is then removed from the features).  Required by ``within``.  Without
-        ``within``, rejected for unused fixed-``k`` calls.
+        ``within``, rejected for unused fixed-``k`` calls.  With ``k="auto"``
+        they also make the path-gain rules, including the default EBIC route,
+        cluster-robust; ``AutoKConfig(n_eff_mode="kish")`` opts out.
     time : ndarray of shape (n_samples,), str, or None, default None
         Time values for ``within="two_way"`` and for auto-k holdout splits, or
         a DataFrame column name, under the same rules as ``groups``.
