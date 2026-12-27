@@ -18,6 +18,7 @@ from joblib import Parallel, delayed, effective_n_jobs
 from sift._metadata import resolve_row_metadata
 from sift._permute import (
     PermutationMethod,
+    _grouped_circular_shift,
     build_group_info,
     permute_array,
     resolve_permutation_method,
@@ -534,6 +535,19 @@ def permutation_importance(
     group_info = (
         build_group_info(groups, time, n_samples=n) if permute_method != "global" else None
     )
+    if permute_method == "circular_shift" and group_info is not None and len(group_info) > 1:
+        permute = _grouped_circular_shift(group_info)
+    else:
+
+        def permute(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+            return permute_array(
+                x,
+                method=permute_method,
+                group_info=group_info,
+                block_size=block_size,
+                rng=rng,
+            )
+
     score_higher_is_better = _higher_is_better(scoring, higher_is_better)
     selector_metadata = (
         {
@@ -593,9 +607,7 @@ def permutation_importance(
             w,
             scoring,
             n_repeats,
-            permute_method,
-            block_size,
-            group_info,
+            permute,
             seeds,
             baseline=_score(
                 model,
@@ -621,9 +633,7 @@ def permutation_importance(
         w,
         scoring,
         n_repeats,
-        permute_method,
-        block_size,
-        group_info,
+        permute,
         seeds,
         baseline=_score(
             model,
@@ -649,9 +659,7 @@ def _permutation_importance_dataframe(
     w: np.ndarray,
     scoring: str | Callable | ScoringSpec,
     n_repeats: int,
-    permute_method: PermutationMethod,
-    block_size: int | str,
-    group_info: dict | None,
+    permute: Callable[[np.ndarray, np.random.Generator], np.ndarray],
     seeds: np.ndarray,
     *,
     baseline: float,
@@ -676,13 +684,7 @@ def _permutation_importance_dataframe(
 
             for rep in range(n_repeats):
                 seed = int(seeds[feat_idx, rep])
-                source_positions = permute_array(
-                    row_positions,
-                    method=permute_method,
-                    group_info=group_info,
-                    block_size=block_size,
-                    rng=np.random.default_rng(seed),
-                )
+                source_positions = permute(row_positions, np.random.default_rng(seed))
                 permuted = orig_col.iloc[source_positions].copy()
                 permuted.index = X_work.index
                 X_work.iloc[:, feat_idx] = permuted
@@ -734,9 +736,7 @@ def _permutation_importance_array(
     w: np.ndarray,
     scoring: str | Callable | ScoringSpec,
     n_repeats: int,
-    permute_method: PermutationMethod,
-    block_size: int | str,
-    group_info: dict | None,
+    permute: Callable[[np.ndarray, np.random.Generator], np.ndarray],
     seeds: np.ndarray,
     *,
     baseline: float,
@@ -760,13 +760,7 @@ def _permutation_importance_array(
 
             for rep in range(n_repeats):
                 seed = int(seeds[feat_idx, rep])
-                permuted = permute_array(
-                    orig_col,
-                    method=permute_method,
-                    group_info=group_info,
-                    block_size=block_size,
-                    rng=np.random.default_rng(seed),
-                )
+                permuted = permute(orig_col, np.random.default_rng(seed))
                 X_work[:, feat_idx] = permuted
                 try:
                     score = _score(
