@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## 2.2.0 (2026-12-27)
 
 ### Added
 

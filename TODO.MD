@@ -4,8 +4,12 @@ Current state and open work. Delivered work lives in `docs/release-notes.md`.
 
 ## Version and release state
 
-- `v2.1.0` (2026-11-18) is the latest GitHub release: `method="residual"`
-  draws along entity timelines when `groups` or `time` are given (#119).
+- `v2.2.0` (2026-12-27) is the latest GitHub release: entity-level resampling
+  (#123), bias-corrected binned JMI/JMIM (#124), cluster-robust `k="auto"`
+  with `groups` (#129), `corr_prune` refill (#122), exact two-way `within`
+  (#128), CatBoost temporal-column rejection (#130) and faster kernels
+  (#125, #126, #127). `v2.1.0` (2026-11-18) made `method="residual"`
+  draw along entity timelines when `groups` or `time` are given (#119).
   `v2.0.1` (2026-11-17) shipped one default-pilot
   column check for `sample_rows` and `smart_sample` (#117) and the 2.0
   sampling documentation (#116). `v2.0.0` (2026-11-17) shipped the rebuilt
