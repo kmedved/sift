@@ -211,6 +211,15 @@ def _block_bootstrap_indices(
 
     classes = set(np.unique(y)) if task == "classification" and y is not None else None
 
+    group_sizes = [len(idx) for idx in group_data.values()]
+    target_total = max(1, min(n, int(np.floor(sample_frac * n + 0.5))))
+    target_sizes = _allocate_group_draws(group_sizes, target_total, sample_frac)
+    group_draws = []
+    for sorted_idx, target_n in zip(group_data.values(), target_sizes):
+        n_g = len(sorted_idx)
+        bs = int(np.sqrt(n_g)) if block_size == "auto" else min(block_size, n_g)
+        group_draws.append((sorted_idx, max(1, bs), int(target_n)))
+
     valid = 0
     attempts = 0
     max_attempts = n_bootstrap * 10
@@ -218,21 +227,8 @@ def _block_bootstrap_indices(
     while valid < n_bootstrap and attempts < max_attempts:
         attempts += 1
         train_idx = []
-        val_idx = []
 
-        group_sizes = [len(idx) for idx in group_data.values()]
-        target_total = max(1, min(n, int(np.floor(sample_frac * n + 0.5))))
-        target_sizes = _allocate_group_draws(group_sizes, target_total, sample_frac)
-
-        for group_pos, (g, sorted_idx) in enumerate(group_data.items()):
-            n_g = len(sorted_idx)
-            if n_g == 0:
-                continue
-
-            bs = int(np.sqrt(n_g)) if block_size == "auto" else min(block_size, n_g)
-            bs = max(1, bs)
-            target_n = int(target_sizes[group_pos])
-
+        for sorted_idx, bs, target_n in group_draws:
             if block_method == "moving":
                 in_bag = _moving_block_sample(sorted_idx, bs, target_n, rng)
             elif block_method == "circular":
@@ -242,14 +238,13 @@ def _block_bootstrap_indices(
             else:
                 raise ValueError(f"Unknown block_method: {block_method}")
 
-            in_bag_arr = np.asarray(in_bag, dtype=np.int64)
-            oob = np.setdiff1d(sorted_idx, np.unique(in_bag_arr), assume_unique=True)
-
-            train_idx.extend(in_bag_arr.tolist())
-            val_idx.extend(oob.tolist())
+            train_idx.extend(in_bag)
 
         train_arr = np.array(train_idx, dtype=np.int64)
-        val_arr = np.array(val_idx, dtype=np.int64)
+        # Keep repeated training rows, but take the complement in group/time order.
+        oob = np.ones(n, dtype=bool)
+        oob[train_arr] = False
+        val_arr = order[oob[order]].astype(np.int64, copy=False)
 
         if len(val_arr) < min_oob:
             continue

@@ -14,7 +14,9 @@ import sift
 import sift.stability as stability_module
 from sift import StabilitySelector
 from sift.sampling.stability import (
+    _circular_block_sample,
     _group_subsample_indices,
+    _moving_block_sample,
     _stationary_block_sample,
 )
 from sift.stability import _block_bootstrap_indices
@@ -169,6 +171,41 @@ def test_stationary_block_sample_wraps_right_edge():
 
     sample = _stationary_block_sample(np.arange(5), mean_block_size=2, n=5, rng=FakeRng())
     assert sample[:3] == [4, 0, 1]
+
+
+def test_block_bootstrap_matches_groupwise_draws_in_time_order():
+    rng = np.random.default_rng(84)
+    groups = rng.permutation(np.repeat([0, 1, 2], [5, 7, 4]))
+    time = rng.permutation(len(groups))
+    ordered_groups = np.split(np.lexsort((time, groups)), [5, 12])
+    for method, sample in (
+        ("moving", _moving_block_sample),
+        ("circular", _circular_block_sample),
+        ("stationary", _stationary_block_sample),
+    ):
+        rng = np.random.default_rng(188)
+        draws = _block_bootstrap_indices(
+            len(groups),
+            2,
+            groups,
+            time,
+            block_method=method,
+            random_state=188,
+            sample_frac=0.5,
+            min_oob=0,
+        )
+        for _ in range(2):
+            train, val = next(draws)
+            # The first group wins the tied half-row remainder.
+            parts = [
+                sample(idx, 2, size, rng) for idx, size in zip(ordered_groups, [3, 3, 2])
+            ]
+            oob = [
+                np.setdiff1d(idx, np.unique(part), assume_unique=True)
+                for idx, part in zip(ordered_groups, parts)
+            ]
+            np.testing.assert_array_equal(train, np.concatenate(parts), strict=True)
+            np.testing.assert_array_equal(val, np.concatenate(oob), strict=True)
 
 
 def test_block_bootstrap_sample_frac_sets_rounded_panel_draw_budget():
