@@ -21,15 +21,15 @@ def _weighted_entropy_from_codes(
     n_states: int | None = None,
     w_sum: float | None = None,
     dense_max_states: int = 200_000,
-) -> float:
-    """Weighted entropy for non-negative integer codes using bincount."""
+) -> tuple[float, int]:
+    """Plug-in weighted entropy and occupied-cell count for integer codes."""
     codes_i = np.asarray(codes, dtype=np.int64).ravel()
     w = np.asarray(w, dtype=np.float64).ravel()
 
     if w_sum is None:
         w_sum = float(w.sum())
     if w_sum <= 0.0:
-        return 0.0
+        return 0.0, 0
 
     if n_states is None:
         n_states = int(codes_i.max()) + 1 if codes_i.size else 1
@@ -42,18 +42,42 @@ def _weighted_entropy_from_codes(
 
     p = counts / w_sum
     mask = p > 1e-12
-    return float(-(p[mask] * np.log(p[mask])).sum())
+    entropy = float(-(p[mask] * np.log(p[mask])).sum())
+    return entropy, int(np.count_nonzero(counts > 0.0))
+
+
+def _miller_madow_mi(
+    fs: tuple[float, int],
+    y: tuple[float, int],
+    fsy: tuple[float, int],
+    n_eff: float,
+) -> float:
+    """Miller-Madow corrected I(f, s; y) from (entropy, occupied cells) pairs.
+
+    Each plug-in entropy is biased by about ``-(K - 1) / (2 N)``. Adding that
+    back removes the upward MI bias that favors features occupying more bins.
+    The result is clipped to ``[0, H(y)]`` using the plug-in ``H(y)``.
+    """
+    h_fs, k_fs = fs
+    h_y, k_y = y
+    h_fsy, k_fsy = fsy
+    mi = h_fs + h_y - h_fsy + (k_fs + k_y - k_fsy - 1) / (2.0 * n_eff)
+    return min(max(0.0, mi), h_y)
 
 
 def _canonical_binned_weights(
     weights: np.ndarray,
     n: int,
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """Return scale-free edge/entropy weights for one binned-MI call.
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Return scale-free edge/entropy weights, their sum and the sample size.
 
     Continuous weights are max-normalized.  Frequency-like integer ratios are
     converted to their primitive counts so entropy accumulation is stable and
     agrees with the documented common-factor reduction policy.
+
+    The sample size used for bias correction is the total primitive count for
+    frequency-like weights, which matches the equivalent replicated rows, and
+    the Kish effective size ``sum(w)^2 / sum(w^2)`` for all other weights.
     """
     raw = np.asarray(weights, dtype=np.float64).ravel()
     if raw.size != n:
@@ -62,7 +86,7 @@ def _canonical_binned_weights(
         raise ValueError("weights must be finite and non-negative")
     positive = raw > 0.0
     if not np.any(positive):
-        return raw, raw, 0.0
+        return raw, raw, 0.0, 0.0
 
     edge_weights = raw / float(np.max(raw[positive]))
     entropy_weights = edge_weights.copy()
@@ -82,8 +106,12 @@ def _canonical_binned_weights(
         )
         if counts_are_safe:
             entropy_weights[positive] = nearest
+            n_eff = float(nearest.sum())
+            return edge_weights, entropy_weights, n_eff, n_eff
 
-    return edge_weights, entropy_weights, float(entropy_weights.sum())
+    w_sum = float(edge_weights.sum())
+    n_eff = w_sum**2 / float(np.dot(edge_weights, edge_weights))
+    return edge_weights, entropy_weights, w_sum, n_eff
 
 
 def binned_joint_mi(
@@ -95,7 +123,7 @@ def binned_joint_mi(
     y_kind: Literal["discrete", "continuous"] = "continuous",
 ) -> np.ndarray:
     """
-    Binned joint MI: I(f, s; y) for each candidate f.
+    Miller-Madow corrected binned joint MI: I(f, s; y) for each candidate f.
 
     Parameters
     ----------
@@ -104,7 +132,7 @@ def binned_joint_mi(
         - "continuous": quantile-bin y
     """
     n, p = candidates.shape
-    edge_w, entropy_w, w_sum = _canonical_binned_weights(w, n)
+    edge_w, entropy_w, w_sum, n_eff = _canonical_binned_weights(w, n)
     if w_sum <= 0.0:
         return np.zeros(p, dtype=np.float64)
 
@@ -117,7 +145,7 @@ def binned_joint_mi(
         y_binned = _quantile_bin_for_weights(y, n_bins, edge_w)
         n_y_bins = n_bins
 
-    h_y = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
+    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
 
     fs_states = n_bins * n_bins
     fsy_states = fs_states * n_y_bins
@@ -130,10 +158,10 @@ def binned_joint_mi(
         fs_binned = f_binned * n_bins + s_binned
         fsy_binned = fs_binned * n_y_bins + y_binned
 
-        h_fs = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        h_fsy = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
+        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
+        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
 
-        scores[j] = max(0.0, h_fs + h_y - h_fsy)
+        scores[j] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
 
     return scores
 
@@ -449,7 +477,7 @@ def binned_joint_mi_indexed(
     if m == 0:
         return np.empty(0, dtype=np.float64)
 
-    edge_w, entropy_w, w_sum = _canonical_binned_weights(w, X_full.shape[0])
+    edge_w, entropy_w, w_sum, n_eff = _canonical_binned_weights(w, X_full.shape[0])
     if w_sum <= 0.0:
         return np.zeros(m, dtype=np.float64)
 
@@ -462,7 +490,7 @@ def binned_joint_mi_indexed(
         y_binned = _quantile_bin_for_weights(y, n_bins, edge_w)
         n_y_bins = n_bins
 
-    h_y = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
+    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
 
     fs_states = n_bins * n_bins
     fsy_states = fs_states * n_y_bins
@@ -476,10 +504,10 @@ def binned_joint_mi_indexed(
         fs_binned = f_binned * n_bins + s_binned
         fsy_binned = fs_binned * n_y_bins + y_binned
 
-        h_fs = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        h_fsy = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
+        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
+        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
 
-        scores[ci] = max(0.0, h_fs + h_y - h_fsy)
+        scores[ci] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
 
     return scores
 
@@ -503,7 +531,7 @@ def binned_joint_mi_indexed_prebinned(
     if m == 0:
         return np.empty(0, dtype=np.float64)
 
-    _edge_w, entropy_w, w_sum = _canonical_binned_weights(
+    _edge_w, entropy_w, w_sum, n_eff = _canonical_binned_weights(
         w, X_binned.shape[0]
     )
     if w_sum <= 0.0:
@@ -514,7 +542,7 @@ def binned_joint_mi_indexed_prebinned(
     if X_binned.shape[0] != s_binned.size or s_binned.size != y_binned.size:
         raise ValueError("Row mismatch between X_binned, s_binned, y_binned")
 
-    h_y = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
+    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
 
     fs_states = n_bins * n_bins
     fsy_states = fs_states * n_y_bins
@@ -528,10 +556,10 @@ def binned_joint_mi_indexed_prebinned(
         fs_binned = f_binned * n_bins + s_binned
         fsy_binned = fs_binned * n_y_bins + y_binned
 
-        h_fs = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        h_fsy = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
+        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
+        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
 
-        scores[ci] = max(0.0, h_fs + h_y - h_fsy)
+        scores[ci] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
 
     return scores
 
