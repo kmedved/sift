@@ -12,7 +12,11 @@ from sift._deprecate import warn_external
 from sift._logging import logger
 from sift._metadata import resolve_row_metadata
 from sift._progress import ProgressCallback, report_progress
-from sift._preprocess import best_score_from_dict, infer_higher_is_better
+from sift._preprocess import (
+    best_score_from_dict,
+    infer_higher_is_better,
+    reject_datetime_like_features,
+)
 from sift.catboost_common import (
     CatBoostClassifier,
     CatBoostRegressor,
@@ -765,6 +769,7 @@ class _CatBoostNativePreset(SelectionBackend):
             sample_weight_col=options["sample_weight_col"],
         )
         X_work = metadata.X
+        reject_datetime_like_features(X_work)
         sample_weights = _catboost_row_series(
             metadata.sample_weight,
             X.index,
@@ -1208,10 +1213,10 @@ def catboost_select(
         For an invalid ``task``, ``algorithm``, ``prefilter_method``,
         ``step_function``, stability or parsimony option; when a direct
         argument and its ``*_col`` alias are both given; when a ``*_col`` name
-        is missing, ambiguous or used with a non-DataFrame ``X``; when ``cv``
-        is combined with ``use_stability=True``; when ``time`` holds missing or
-        unorderable values; or when ``algorithm="forward_greedy"`` exceeds its
-        size limits.
+        is missing, ambiguous or used with a non-DataFrame ``X``; when a
+        feature column is datetime or timedelta; when ``cv`` is combined with
+        ``use_stability=True``; when ``time`` holds missing or unorderable
+        values; or when ``algorithm="forward_greedy"`` exceeds its size limits.
     TypeError
         If a custom ``cv.split`` cannot be inspected, or does not accept
         ``groups`` while ``groups`` is supplied.
