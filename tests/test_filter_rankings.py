@@ -450,6 +450,22 @@ def test_low_level_binned_jmi_scores_are_scale_invariant():
         np.testing.assert_allclose(actual, expected, atol=1e-14, rtol=0.0)
 
 
+def test_binned_jmi_rounded_weights_use_kish_correction_at_any_scale():
+    # The four cells have uniform margins. The decimal grid implies 550
+    # primitive counts, but the Kish size is only about 2.3.
+    candidate = np.array([0, 0, 1, 1])
+    y = np.array([0, 1, 0, 1])
+    weights = np.array([2.56, 0.19, 0.19, 2.56])
+    p = weights / weights.sum()
+    kish = 1.0 / (p @ p)
+    expected = p @ np.log(4 * p) - 1.0 / (2 * kish)
+    for scale in (1.0, 0.37, 100.0):
+        score = binned_joint_mi(
+            np.zeros(4), candidate[:, None], y, scale * weights, n_bins=2, y_kind="discrete"
+        )
+        np.testing.assert_allclose(score, [expected], atol=1e-14, rtol=0.0)
+
+
 @pytest.mark.parametrize("selector", [select_jmi, select_jmim])
 def test_public_binned_jmi_row_replication_adversarial_tie(selector):
     X = np.array(
