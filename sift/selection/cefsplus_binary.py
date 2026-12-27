@@ -294,6 +294,25 @@ def compute_logistic_block_gram(
     return LogisticBlockGram(gram=gram, score=score)
 
 
+def _weighted_column_sum_squares(Z: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """``sum_i W_i * Z_ij**2`` through one reused row-block buffer."""
+    # Keeps the buffer in cache for row-major input and column runs long otherwise.
+    block_rows = 512 if Z.flags.c_contiguous else 8192
+    buffer = np.empty_like(Z[:block_rows], dtype=np.float64)
+    total = np.zeros(Z.shape[1], dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for start in range(0, Z.shape[0], block_rows):
+            Z_b = Z[start : start + block_rows]
+            squares = np.multiply(Z_b, Z_b, out=buffer[: Z_b.shape[0]])
+            total += squares.T @ W[start : start + block_rows]
+    nonfinite = np.flatnonzero(~np.isfinite(total))
+    if nonfinite.size:
+        # Z**2 can overflow on a zero-weight row; weight first for those columns.
+        Z_nf = Z[:, nonfinite]
+        total[nonfinite] = np.sum(W[:, None] * Z_nf * Z_nf, axis=0)
+    return total
+
+
 def logistic_score_test_scores(
     Z_candidates: np.ndarray,
     y: np.ndarray,
@@ -312,8 +331,7 @@ def logistic_score_test_scores(
     residual = y - p
     W = w * p * (1.0 - p)
     U = Z_candidates.T @ (w * residual)
-    I_diag = np.sum(W[:, None] * Z_candidates * Z_candidates, axis=0)
-    cond = I_diag + ridge
+    cond = _weighted_column_sum_squares(Z_candidates, W) + ridge
 
     if Z_selected is None or Z_selected.shape[1] == 0:
         Z_base = np.ones((len(y), 1), dtype=np.float64)
@@ -323,12 +341,13 @@ def logistic_score_test_scores(
         penalty_start = 1
 
     if Z_base.shape[1] > 0:
-        A = Z_base.T @ (Z_base * W[:, None])
+        weighted_base = Z_base * W[:, None]
+        A = Z_base.T @ weighted_base
         if Z_base.shape[1] > penalty_start:
             A[penalty_start:, penalty_start:] += (
                 np.eye(Z_base.shape[1] - penalty_start, dtype=np.float64) * ridge
             )
-        B = Z_base.T @ (Z_candidates * W[:, None])
+        B = weighted_base.T @ Z_candidates
         try:
             solved = _solve_spd(A, B)
             cond -= np.sum(B * solved, axis=0)
@@ -740,14 +759,14 @@ def select_binary_logistic_path(
     selected_mask = np.zeros(Z_work.shape[1], dtype=bool)
     path_scores: list[float] = []
     beta: np.ndarray | None = None
+    Z_selected: np.ndarray | None = None
     if n_forced:
         selected = list(range(n_forced))
         selected_mask[:n_forced] = True
         try:
-            beta = fit_logistic_ridge(
-                Z_work[:, selected], y, w, ridge=ridge
-            )
-            p = predict_logistic(Z_work[:, selected], beta)
+            Z_selected = Z_work[:, selected]
+            beta = fit_logistic_ridge(Z_selected, y, w, ridge=ridge)
+            p = predict_logistic(Z_selected, beta)
             n_logistic_refits += 1
             block_refit_count = n_forced
             if use_block_gram and Z_work.shape[1]:
@@ -767,10 +786,11 @@ def select_binary_logistic_path(
         if selected and len(selected) - block_refit_count >= refit_every:
             try:
                 # Warm-start from the previous refit (new coefficients start at 0).
+                Z_selected = Z_work[:, selected]
                 beta = fit_logistic_ridge(
-                    Z_work[:, selected], y, w, ridge=ridge, beta_init=beta
+                    Z_selected, y, w, ridge=ridge, beta_init=beta
                 )
-                p = predict_logistic(Z_work[:, selected], beta)
+                p = predict_logistic(Z_selected, beta)
                 block_refit_count = len(selected)
                 n_logistic_refits += 1
                 if use_block_gram:
@@ -805,9 +825,11 @@ def select_binary_logistic_path(
                 nuisance_penalty_gradient=nuisance_penalty_gradient,
             )
         else:
-            Z_selected = Z_work[:, selected] if selected else None
-            scores, score_failures, invalid = logistic_score_test_scores(
-                Z_work[:, remaining],
+            # refit_every == 1, so Z_selected is current. Score every column in
+            # place, then keep only the remaining ones so selected columns never
+            # compete or count as failures. Invalid columns are scored -inf.
+            scores, score_failures, _ = logistic_score_test_scores(
+                Z_work,
                 y,
                 w,
                 p,
@@ -816,6 +838,9 @@ def select_binary_logistic_path(
                 adjust_score=adjust_score,
                 nuisance_penalty_gradient=nuisance_penalty_gradient,
             )
+            scores = scores[remaining]
+            score_failures = min(score_failures, remaining.size)
+            invalid = 0 if score_failures else int(np.sum(np.isneginf(scores)))
         failures += score_failures
         invalid_information += invalid
         if not np.isfinite(scores).any():
