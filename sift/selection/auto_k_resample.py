@@ -147,9 +147,9 @@ def null_objective_paths(
 
     Notes
     -----
-    The raw target is permuted *before* the cache row subsample is taken and
-    before the rank-Gauss transform, because ranks are weight-dependent and a
-    shift applied after subsampling would destroy the time structure the null
+    The raw target is permuted over all positive-weight rows *before* cache
+    subsampling and the rank-Gauss transform. Ranks depend on weights, and
+    shifting after subsampling would destroy the time structure the null
     is supposed to preserve. Each replicate also re-screens and re-prunes its
     own panel: reusing the real-y panel would understate the null maximum and
     inflate the gap. Cost is roughly ``B`` times one rank transform, one
@@ -190,6 +190,17 @@ def null_objective_paths(
     if time_arr is not None and time_arr.shape[0] != y_arr.shape[0]:
         raise ValueError("time length must match y")
 
+    row_idx = np.asarray(cache.row_idx, dtype=np.int64)
+    positive = cache.positive_row_idx
+    if positive is not None:
+        y_arr = y_arr[positive]
+        if groups_arr is not None:
+            groups_arr = groups_arr[positive]
+        if time_arr is not None:
+            time_arr = time_arr[positive]
+        # Map the cached rows into the ordered positive-weight population.
+        row_idx = np.searchsorted(positive, row_idx)
+
     method = _resolve_null(null, groups=groups_arr, time=time_arr)
     if method == "within_group" and groups_arr is None:
         raise ValueError("perm_null='within_group' requires groups")
@@ -203,15 +214,14 @@ def null_objective_paths(
     out = np.zeros((int(B), int(max_k)), dtype=np.float64)
     for b, child in enumerate(seeds):
         rng = np.random.default_rng(child)
-        y_b_full = permute_array(
+        permuted = permute_array(
             y_arr,
             method=method,
             group_info=group_info,
             block_size="auto",
             rng=rng,
         )
-        y_b_cache = y_b_full[np.asarray(cache.row_idx, dtype=np.int64)]
-        zy_b = weighted_rank_gauss_1d(y_b_cache, cache.sample_weight)
+        zy_b = weighted_rank_gauss_1d(permuted[row_idx], cache.sample_weight)
         panel = build_candidate_panel(
             cache,
             None,

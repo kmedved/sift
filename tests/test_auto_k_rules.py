@@ -720,6 +720,37 @@ def test_perm_gap_within_group_negative_control_preserves_group_confound():
     assert global_diag["gap"].max() > grouped_diag["gap"].max() + 1.0
 
 
+@pytest.mark.parametrize("null,subsample", [("within_group", None), ("circular_shift", 25)])
+def test_perm_gap_ignores_zero_weight_targets(null, subsample):
+    X, y = _regression_data(80)
+    groups = np.repeat(np.arange(8), 10)
+    time = np.random.default_rng(7).permutation(len(y))
+    keep = np.arange(len(y)) % 10 < 5
+    cache = build_cache(X, sample_weight=keep.astype(float), subsample=subsample)
+    dropped = build_cache(X[keep], subsample=subsample)
+    options = dict(B=3, max_k=3, null=null, top_m=6, corr_prune=None, random_state=7)
+    expected = null_objective_paths(
+        dropped, y[keep], groups=groups[keep], time=time[keep], **options
+    )
+    for target in (y, np.where(keep, y, -y)):
+        actual = null_objective_paths(cache, target, groups=groups, time=time, **options)
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("subsample", [None, 25])
+def test_perm_gap_permutes_all_positive_rows_before_subsampling(subsample):
+    X, y = _regression_data(80)
+    cache = build_cache(X, sample_weight=np.linspace(0.5, 2.0, len(y)), subsample=subsample)
+    paths = null_objective_paths(
+        cache, y, B=3, max_k=3, null="permute", top_m=6, corr_prune=None, random_state=7
+    )
+    for path, seed in zip(paths, np.random.SeedSequence(7).spawn(3)):
+        permuted = np.random.default_rng(seed).permutation(y)
+        _, expected = select_cached(cache, permuted, 3, top_m=6, return_objective=True)
+        # select_cached uses float32 target scores where the null path uses float64.
+        np.testing.assert_allclose(path, expected, atol=1e-7, rtol=0)
+
+
 def test_consensus_submethods_get_distinct_deterministic_seeds():
     first = filter_auto_k._consensus_method_seed(123, "perm_gap")
     second = filter_auto_k._consensus_method_seed(123, "stability")
