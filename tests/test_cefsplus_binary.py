@@ -310,6 +310,35 @@ def test_bounded_memory_corr_prune_matches_dense_reference():
     assert pruned == expected_pruned
 
 
+@pytest.mark.parametrize("top_m", [5, 12])
+def test_binary_corr_prune_refills_in_score_order(top_m):
+    rng = np.random.default_rng(42)
+    base = rng.normal(size=(400, 8))
+    X = np.repeat(base, 6, axis=1) + 0.15 * rng.normal(size=(400, 48))
+    y = (2 * base[:, 0] + base[:, 1] + rng.normal(size=400) > 0).astype(int)
+    w = rng.lognormal(sigma=0.5, size=len(y))
+    result = select_cefsplus_binary(
+        X, y, k=5, top_m=top_m, corr_prune=0.9, sample_weight=w,
+        include=[0], return_result=True,
+    )
+    diag = result.diagnostics_
+    Z, _, _, _ = weighted_standardize(X, w)
+    R = cefsplus_binary_module.weighted_corr_matrix(Z, w)
+    ranked = np.argsort(-np.asarray(diag["univariate_scores"])[1:], kind="stable") + 1
+    kept = []
+    for scanned, col in enumerate(ranked, 1):
+        if not np.any(np.abs(R[col, kept]) >= 0.9):
+            kept.append(col)
+        if len(kept) == top_m:
+            break
+    assert diag["candidate_indices"] == kept
+    assert len(kept) == min(top_m, 8)
+    assert kept[0] < 6  # The included column does not prune its own family.
+    assert diag["n_corr_pruned"] == scanned - len(kept)
+    assert diag["n_outside_top_m"] == len(ranked) - scanned
+    assert len(result.selected_features) == 6
+
+
 def test_near_separation_does_not_crash():
     rng = np.random.default_rng(11)
     X = pd.DataFrame({"x": np.r_[np.linspace(-3, -1, 50), np.linspace(1, 3, 50)]})
