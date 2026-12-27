@@ -141,6 +141,15 @@ def test_two_way_absorbed_features_and_target_are_zero_only_on_training_rows():
     np.testing.assert_allclose(y_new, -2.0)
 
 
+def test_two_way_preserves_unit_residuals_at_large_offset():
+    g, t = np.indices((6, 6)).reshape(2, -1)
+    y = (-1.0) ** (g + t)
+    X = (1e15 + y)[:, None]
+    X_out, y_out, _ = within_mod.fit_transform_within("two_way", X, y, g, t, np.ones_like(y))
+    np.testing.assert_array_equal(X_out[:, 0], y)
+    np.testing.assert_array_equal(y_out, y)
+
+
 def test_two_way_preserves_rescaled_and_nearly_absorbed_signals():
     X, y, g, t, w = _unbalanced_panel()
     z = X[:, 0]

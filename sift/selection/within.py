@@ -765,9 +765,13 @@ def fit_transform_within(
         # Ranks amplify subtraction roundoff in fully absorbed columns. Test
         # whole columns on fit rows only, leaving held-out transforms alone.
         positive = np.asarray(sample_weight, dtype=np.float64).reshape(-1) > 0.0
-        for raw, out in ((X, X_out), (y, y_out[:, None])):
+        # A constant offset must not raise the cutoff for genuine variation.
+        for raw, out, mean in (
+            (X, X_out, fitted.grand_mean_X),
+            (y, y_out[:, None], fitted.grand_mean_y),
+        ):
             values = np.asarray(raw, dtype=np.float64).reshape(out.shape)
-            scale = np.max(np.abs(values[positive]), axis=0)
+            scale = np.max(np.abs(values[positive] - mean), axis=0)
             peak = np.max(np.abs(out[positive]), axis=0)
             absorbed = peak <= 16 * np.finfo(np.float64).eps * scale
             out[np.ix_(positive, absorbed)] = 0.0
