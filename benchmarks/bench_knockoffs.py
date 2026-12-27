@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Benchmark Gaussian-copula knockoff selection timings."""
+"""Compare Gaussian knockoff draw methods in select_fdr on a shared cache."""
 
 from __future__ import annotations
 
@@ -14,125 +14,65 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from benchmarks.bench_utils import markdown_table, regression_frame, write_json  # noqa: E402
-from sift import build_cache  # noqa: E402
-from sift.estimators.copula import weighted_corr_with_vector, weighted_rank_gauss_1d  # noqa: E402
-from sift.estimators.knockoffs import (  # noqa: E402
-    fit_gaussian_knockoffs,
-    gaussian_knockoff_mean,
-    sample_gaussian_knockoffs,
-)
-from sift.selection.knockoff_filter import (  # noqa: E402
-    _build_context,
-    _get_statistic,
-    _weighted_variance,
-    knockoff_threshold,
-)
+from benchmarks.bench_utils import markdown_table, measure, write_json  # noqa: E402
+from sift import build_cache, select_fdr  # noqa: E402
 
 
-def _cases(full: bool) -> list[tuple[int, int, int, str]]:
-    quick = [
-        (2_000, 100, 1, "relevance"),
-        (2_000, 100, 5, "relevance"),
-        (2_000, 100, 1, "cefsplus"),
-    ]
-    if not full:
-        return quick
-    return quick + [
-        (50_000, 500, 1, "relevance"),
-        (50_000, 500, 11, "relevance"),
-        (50_000, 500, 1, "cefsplus"),
-        (50_000, 2_000, 1, "relevance"),
-        (50_000, 2_000, 11, "relevance"),
-        (50_000, 2_000, 1, "cefsplus"),
-    ]
-
-
-def _timed_case(*, n: int, p: int, n_draws: int, statistic: str, seed: int) -> dict:
-    X, y = regression_frame(n, p, seed=seed)
+def _timed_cases(*, n: int, p: int, draws: int, repeat: int):
+    rng = np.random.default_rng(409)
+    X = rng.normal(size=(n, p))
+    y = X[:, :20].sum(axis=1) + rng.normal(size=n)
+    weights = np.linspace(0.25, 1.75, n)
 
     start = time.perf_counter()
-    cache = build_cache(X, subsample=None, compute_Rxx=True)
+    cache = build_cache(X, sample_weight=weights, subsample=None, compute_Rxx=True)
     cache_seconds = time.perf_counter() - start
+    del X
 
-    w = np.asarray(cache.sample_weight, dtype=np.float64)
-    active = _weighted_variance(cache.Z, w) > 1e-12
-    R_active = np.asarray(cache.Rxx, dtype=np.float64)[np.ix_(active, active)]
-    Z_active = (
-        np.asarray(cache.Z, dtype=np.float32)
-        if bool(active.all())
-        else np.ascontiguousarray(cache.Z[:, active], dtype=np.float32)
-    )
-
-    start = time.perf_counter()
-    model = fit_gaussian_knockoffs(R_active)
-    fit_seconds = time.perf_counter() - start
-
-    zy = weighted_rank_gauss_1d(np.asarray(y, dtype=np.float32)[cache.row_idx], w)
-    r = weighted_corr_with_vector(Z_active, zy, w)
-    stat_spec = _get_statistic(statistic)
-    seeds = np.random.SeedSequence(seed).spawn(n_draws)
-    start = time.perf_counter()
-    mean_active = gaussian_knockoff_mean(Z_active, model) if n_draws > 1 else None
-    mean_seconds = time.perf_counter() - start
-
-    sample_seconds = 0.0
-    stat_seconds = 0.0
-    threshold_seconds = 0.0
-    selected_by_draw = np.zeros((n_draws, Z_active.shape[1]), dtype=bool)
-    thresholds: list[float] = []
-
-    for draw_idx, child in enumerate(seeds):
-        rng = np.random.default_rng(child)
-        start = time.perf_counter()
-        Zt_active = sample_gaussian_knockoffs(Z_active, model, rng, mean=mean_active)
-        sample_seconds += time.perf_counter() - start
-
-        start = time.perf_counter()
-        context = _build_context(
-            Z_active,
-            Zt_active,
-            zy,
-            w,
-            model,
-            screen_pairs=2000 if stat_spec.needs_screening else None,
-            options={"min_gain_ratio": 1e-4} if statistic == "cefsplus" else {},
-            n_jobs=1,
-            rng=rng,
-            build_augmented=stat_spec.needs_screening,
-            statistic_name=statistic,
-            r=r,
-        )
-        W = stat_spec.fn(context)
-        stat_seconds += time.perf_counter() - start
-
-        start = time.perf_counter()
-        threshold = knockoff_threshold(W, 0.1, offset=1)
-        threshold_seconds += time.perf_counter() - start
-        thresholds.append(threshold)
-        if np.isfinite(threshold):
-            selected_by_draw[draw_idx] = W >= threshold
-
-    if n_draws == 1:
-        selected_count = int(selected_by_draw[0].sum())
-    else:
-        selected_count = int((selected_by_draw.mean(axis=0) >= 0.5).sum())
-
-    threshold_median = float(np.median(thresholds))
-    return {
-        "cache_seconds": cache_seconds,
-        "fit_seconds": fit_seconds,
-        "mean_seconds": mean_seconds,
-        "sample_seconds": sample_seconds,
-        "stat_seconds": stat_seconds,
-        "threshold_seconds": threshold_seconds,
-        "total_seconds": cache_seconds + fit_seconds + mean_seconds + sample_seconds + stat_seconds + threshold_seconds,
-        "selected_count": selected_count,
-        "threshold_median": threshold_median if np.isfinite(threshold_median) else None,
-        "s_mean": float(np.mean(model.s)),
-        "gamma": float(model.gamma),
-        "max_relevance": float(np.max(np.abs(r))),
-    }
+    cases = [
+        ("relevance", 1),
+        ("cefsplus", 1),
+        ("relevance", draws),
+        ("ridge", draws),
+        ("cefsplus", draws),
+    ]
+    for statistic, n_draws in cases:
+        for draw_method in ("sample_space", "direct"):
+            timing = measure(
+                lambda: select_fdr(
+                    cache=cache,
+                    y=y,
+                    statistic=statistic,
+                    n_draws=n_draws,
+                    draw_method=draw_method,
+                    random_state=90_004,
+                ),
+                repeat=repeat,
+            )
+            result = timing["result"]
+            threshold = float(np.median(result.diagnostics_["thresholds"]))
+            total_seconds = cache_seconds + timing["median_seconds"]
+            yield {
+                "benchmark": "knockoffs",
+                "benchmark_kind": "informational",
+                "promotion_status": "informational",
+                "statistic": statistic,
+                "draw_method": draw_method,
+                "n": n,
+                "p": p,
+                "n_draws": n_draws,
+                "cache_seconds": cache_seconds,
+                "select_fdr_seconds": timing["median_seconds"],
+                "total_seconds": total_seconds,
+                "median_seconds": total_seconds,
+                "best_seconds": cache_seconds + timing["best_seconds"],
+                "peak_memory_mb": None,
+                "selected_count": len(result.selected_features),
+                "signals_recovered": len(set(result.selected_indices) & set(range(20))),
+                "threshold_median": threshold if np.isfinite(threshold) else None,
+                "s_mean": result.selector_metadata["s_mean"],
+                "gamma": result.selector_metadata["gamma"],
+            }
 
 
 def main() -> int:
@@ -140,43 +80,29 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--full", action="store_true")
+    parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
-    records: list[dict] = []
-    for i, (n, p, n_draws, statistic) in enumerate(_cases(bool(args.full))):
-        timing = _timed_case(n=n, p=p, n_draws=n_draws, statistic=statistic, seed=90_000 + i)
-        records.append(
-            {
-                "benchmark": "knockoffs",
-                "benchmark_kind": "informational",
-                "statistic": statistic,
-                "n": n,
-                "p": p,
-                "n_draws": n_draws,
-                "median_seconds": timing["total_seconds"],
-                "best_seconds": timing["total_seconds"],
-                "peak_memory_mb": None,
-                "promotion_status": "informational",
-                **timing,
-            }
-        )
+    records = list(_timed_cases(n=2_000, p=100, draws=5, repeat=args.repeat))
+    if args.full:
+        for p in (500, 2_000):
+            records.extend(_timed_cases(n=50_000, p=p, draws=11, repeat=args.repeat))
 
     print(
         markdown_table(
             records,
             [
                 ("stat", "statistic"),
+                ("method", "draw_method"),
                 ("n", "n"),
                 ("p", "p"),
                 ("draws", "n_draws"),
                 ("cache s", "cache_seconds"),
-                ("fit s", "fit_seconds"),
-                ("mean s", "mean_seconds"),
-                ("sample s", "sample_seconds"),
-                ("stat s", "stat_seconds"),
+                ("select_fdr s", "select_fdr_seconds"),
                 ("total s", "total_seconds"),
                 ("selected", "selected_count"),
+                ("signals", "signals_recovered"),
             ],
         )
     )

@@ -123,6 +123,7 @@ class KnockoffSelectionResult:
         ``n_discoveries_offset_0_per_draw``, and the claim fields
         ``fdr_control``, ``per_draw_fdr_control``, ``q_scope``,
         ``aggregation``, ``aggregation_fdr_control`` and ``validity_model``.
+        The ``draw_method`` key is present only for direct draws.
     W : DataFrame
         One row per valid cache feature with columns ``feature``,
         ``selected_index``, ``W`` (the mean statistic over draws),
@@ -1258,6 +1259,23 @@ def _build_augmented_correlation(
     return np.block([[Sigma_m, cross], [cross, Sigma_m]])
 
 
+def _direct_target_sampler(
+    model: GaussianKnockoffModel,
+    r: np.ndarray,
+    v: np.ndarray,
+) -> Callable[[np.random.Generator], np.ndarray]:
+    """Prepare draws of knockoff-target correlations for fixed v = w * zy / sum(w)."""
+    mean = model.mean_op.T @ r
+    # Each column of iid Gaussian E gives an independent N(0, ||v||²) in E.T @ v.
+    scale = np.linalg.norm(v)
+
+    def draw(rng: np.random.Generator) -> np.ndarray:
+        rt = mean + model.noise_chol @ (scale * rng.standard_normal(mean.size))
+        return np.clip(rt, -0.999999, 0.999999).astype(np.float32)
+
+    return draw
+
+
 def _build_context(
     Z: np.ndarray,
     Zt: np.ndarray | None,
@@ -2229,6 +2247,7 @@ def _select_fdr_cluster_representatives(
     q: float,
     statistic: str,
     n_draws: int,
+    draw_method: str,
     eta: float,
     offset: int,
     s_method: str,
@@ -2267,6 +2286,7 @@ def _select_fdr_cluster_representatives(
         q=q,
         statistic=statistic,
         n_draws=n_draws,
+        draw_method=draw_method,
         eta=eta,
         offset=offset,
         s_method=s_method,
@@ -2451,6 +2471,7 @@ def select_fdr(
     q: float = 0.1,
     statistic: str = "relevance",
     n_draws: int = 1,
+    draw_method: str = "sample_space",
     eta: float = 0.5,
     aggregation: str | None = None,
     offset: int = 1,
@@ -2522,6 +2543,12 @@ def select_fdr(
         Number of independent knockoff draws.  Values above 1 derandomize by
         selecting features chosen in at least a fraction ``eta`` of draws,
         which drops the FDR claim, unless ``aggregation="evalues"``; see Notes.
+    draw_method : {"sample_space", "direct"}, default "sample_space"
+        The default projects one Gaussian per row and feature onto the
+        weighted target, preserving the original seeded stream.  ``"direct"``
+        draws one Gaussian per feature to sample the same conditional
+        distribution of target moments.  It is faster for large samples
+        and can change selections for a fixed ``random_state``.
     eta : float, default 0.5
         Selection-frequency threshold in ``(0, 1]`` applied when
         ``n_draws > 1`` and ``aggregation`` is omitted or
@@ -2656,8 +2683,8 @@ def select_fdr(
         If neither or both of ``X`` and ``cache`` are given; if ``y`` is
         ``None``, non-finite, or has the wrong row count; if ``q`` or ``eta``
         is outside its interval, ``n_draws`` is not a positive integer,
-        ``offset`` is not 0 or 1, ``aggregation`` is not ``None``,
-        ``"evalues"`` or ``"selection_frequency"``, ``aggregation="evalues"``
+        ``draw_method`` is unknown, ``offset`` is not 0 or 1, ``aggregation`` is
+        not ``None``, ``"evalues"`` or ``"selection_frequency"``, ``aggregation="evalues"``
         is paired with ``n_draws == 1`` or ``offset != 1``,
         ``aggregation="selection_frequency"`` is paired with ``n_draws == 1``,
         or ``screen_pairs`` is not a positive integer or ``None``; if
@@ -2768,6 +2795,9 @@ def select_fdr(
 
     q_float = _validate_probability(q, "q")
     n_draws_int = _validate_positive_int(n_draws, "n_draws")
+    draw_method = str(draw_method).lower()
+    if draw_method not in {"sample_space", "direct"}:
+        raise ValueError("draw_method must be 'sample_space' or 'direct'")
     eta_float = _validate_probability(eta, "eta", upper_inclusive=True)
     offset_int = _validate_offset(offset)
     aggregation_resolved = _validate_aggregation(
@@ -2846,6 +2876,7 @@ def select_fdr(
             q=q_float,
             statistic=stat_spec.name,
             n_draws=n_draws_int,
+            draw_method=draw_method,
             eta=eta_float,
             offset=offset_int,
             s_method=s_method,
@@ -3068,6 +3099,8 @@ def select_fdr(
         "group_mode": None if group_labels is None else "signed_max_heuristic",
         "group_fdr_control": None if group_labels is None else "none",
     }
+    if draw_method == "direct":
+        metadata["draw_method"] = draw_method
     if provenance == "data_derived":
         metadata["fdr_control"] = "none"
         metadata["per_draw_fdr_control"] = "none"
@@ -3123,6 +3156,7 @@ def select_fdr(
     tested_id_sets: list[tuple[int, ...]] = []
     n_tested_per_draw: list[int] = []
     mean_active = None
+    draw_direct = None
     if stat_spec.needs_knockoff_matrix:
         if n_draws_int > 1:
             mean_active = gaussian_knockoff_mean(Z_active, model)
@@ -3133,6 +3167,8 @@ def select_fdr(
         r_raw = r_orig_active.copy()
         clipped = np.abs(r_raw) >= np.float32(0.999999)
         r_raw[clipped] = Z_active[:, clipped].T @ wy / w_sum
+        if draw_method == "direct":
+            draw_direct = _direct_target_sampler(model, r_raw, wy / w_sum)
     active_group_codes = None if group_codes is None else group_codes[active_positions]
     fixed_kept = None
     fixed_G = None
@@ -3149,7 +3185,11 @@ def select_fdr(
             rt_active = None
         else:
             Zt_active = None
-            rt_active = knockoff_target_correlations(model, rng, r_raw, wy, w_sum)
+            rt_active = (
+                draw_direct(rng)
+                if draw_direct is not None
+                else knockoff_target_correlations(model, rng, r_raw, wy, w_sum)
+            )
         context = _build_context(
             Z_active,
             Zt_active,

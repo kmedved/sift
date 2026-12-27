@@ -15,11 +15,12 @@ from sklearn.base import clone
 
 import sift
 from sift import KnockoffSelector, build_cache, sample_knockoffs, select_fdr
-from sift.estimators.copula import FeatureCache
+from sift.estimators.copula import FeatureCache, weighted_rank_gauss_1d
 from sift.estimators.knockoffs import fit_gaussian_knockoffs, sample_gaussian_knockoffs
 from sift.selection.knockoff_filter import (
     _KNOCKOFF_STAT_REGISTRY,
     _build_context,
+    _direct_target_sampler,
     _draw_knockoff_plus_infeasible,
     _group_knockoff_statistics,
     _knockoff_draw_evalues,
@@ -60,6 +61,39 @@ def fdr_data() -> FDRData:
         ],
     )
     return FDRData(X=X, y=y, sample_weight=np.linspace(0.3, 1.7, n))
+
+
+def test_select_fdr_draw_method_preserves_default_stream(fdr_data):
+    args = dict(
+        X=fdr_data.X, y=fdr_data.y, sample_weight=fdr_data.sample_weight,
+        q=0.5, n_draws=5, random_state=17,
+    )
+    default = select_fdr(**args)
+    legacy = select_fdr(**args, draw_method="sample_space")
+    pd.testing.assert_frame_equal(default.W, legacy.W, check_exact=True)
+    assert default.diagnostics_ == legacy.diagnostics_
+
+    direct = select_fdr(**args, draw_method="direct")
+    assert direct.selected_features == ["strong_a", "strong_b"]
+    assert not direct.W["W_draw_0"].equals(default.W["W_draw_0"])
+    with pytest.raises(ValueError, match="draw_method"):
+        select_fdr(**args, draw_method="unknown")
+
+
+def test_direct_target_sampler_matches_conditional_moments(fdr_data):
+    cache = build_cache(fdr_data.X, sample_weight=fdr_data.sample_weight, compute_Rxx=True)
+    model = fit_gaussian_knockoffs(cache.Rxx)
+    w = cache.sample_weight.astype(np.float64)
+    v = w * weighted_rank_gauss_1d(fdr_data.y, w) / w.sum()
+    r = cache.Z.T @ v
+    draw = _direct_target_sampler(model, r, v)
+    rng = np.random.default_rng(409)
+    draws = np.array([draw(rng) for _ in range(30_000)], dtype=np.float64)
+
+    covariance = (v @ v) * (model.noise_chol @ model.noise_chol.T)
+    error = np.cov(draws, rowvar=False) - covariance
+    assert np.max(np.abs(draws.mean(axis=0) - model.mean_op.T @ r)) < 0.003
+    assert np.linalg.norm(error) / np.linalg.norm(covariance) < 0.03
 
 
 def test_select_fdr_rejects_misaligned_feature_groups(fdr_data):
@@ -646,8 +680,6 @@ def _context_for_cache(cache, y, *, seed: int = 0, screen_pairs=None):
     model = fit_gaussian_knockoffs(cache.Rxx)
     rng = np.random.default_rng(seed)
     Zt = sample_gaussian_knockoffs(cache.Z, model, rng)
-    from sift.estimators.copula import weighted_rank_gauss_1d
-
     zy = weighted_rank_gauss_1d(np.asarray(y, dtype=np.float32), cache.sample_weight)
     return _build_context(
         cache.Z,
