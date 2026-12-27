@@ -504,6 +504,40 @@ def test_forward_stop_gap_and_changepoint_hand_built_rules():
     assert bool(cp_diag["floor_not_reached"].iloc[0])
 
 
+def test_changepoint_rejects_greedy_null_above_depleted_tail():
+    objective = np.cumsum(np.geomspace(8.0, 0.2, 60) / 4000)
+    cfg = AutoKConfig(k_method="changepoint", min_k=0, max_k=60)
+    k, diag = select_k_changepoint(
+        objective, cfg, objective_scale=4000, n_eff=4000, p_candidates=100
+    )
+    assert diag["log_scaled_gain"].iloc[0] > diag["threshold"].iloc[0]
+    assert not diag["exceeds"].any()
+    assert k == 0
+
+
+def test_changepoint_checks_unsmoothed_gain_at_each_rank():
+    # 14 clears the envelope at rank 3 but not rank 1. The median at rank 2
+    # is also 14, but the actual gain there is only 8.
+    objective = np.cumsum(np.r_[14, 8, 14, np.full(17, 0.1)] / 1000)
+    cfg = AutoKConfig(k_method="changepoint", min_k=0, max_k=20)
+    k, diag = select_k_changepoint(
+        objective, cfg, objective_scale=1000, n_eff=1000, p_candidates=100
+    )
+    assert diag["exceeds"].iloc[:3].tolist() == [False, False, True]
+    assert k == 3
+
+
+def test_changepoint_applies_min_k_after_last_exceedance():
+    objective = np.cumsum(np.r_[0.3, 0.3, np.full(38, 0.0001)])
+    cfg = AutoKConfig(k_method="changepoint", min_k=5, max_k=40)
+    k, diag = select_k_changepoint(
+        objective, cfg, objective_scale=1000, n_eff=1000, p_candidates=100
+    )
+    assert diag.loc[diag["exceeds"], "k"].tolist() == [1, 2]
+    assert k == 5
+    assert diag.loc[diag["selected"], "k"].tolist() == [5]
+
+
 def test_perm_gap_can_select_zero_when_real_curve_stays_under_null():
     objective = np.array([0.1, 0.2])
     nulls = np.array([[0.2, 0.4], [0.3, 0.5]])

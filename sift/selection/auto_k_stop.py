@@ -496,15 +496,12 @@ def select_k_changepoint(
 ) -> tuple[int, pd.DataFrame]:
     """Select k from a noise-floor changepoint on scaled objective gains.
 
-    This is the rule behind ``AutoKConfig(k_method="changepoint")``: the elbow
-    with its arbitrary relative-gain threshold replaced by a floor estimated
-    from the path's own noise tail and cross-checked against the analytic
-    max-of-chi-square prediction. It costs nothing beyond the path and needs
-    no folds, groups, or permutations, which makes it the cheapest
-    discovery-flavored option when no split context is available. It is
-    experimental: in the Auto-K v2 campaign it over-selected on the deep-null
-    design and did not clear the gate, so read it as a diagnostic on the gain
-    curve rather than as an automatic sizing default.
+    The experimental ``AutoKConfig(k_method="changepoint")`` rule combines a
+    noise floor estimated from the path's tail with a rank-dependent
+    chi-square envelope. Greedy selection takes the largest null correlations
+    first, so the remaining tail alone understates early noise gains. This
+    rule has no general finite-sample FDR guarantee and cannot remove null
+    features already ahead of a signal in the greedy ordering.
 
     Parameters
     ----------
@@ -524,24 +521,24 @@ def select_k_changepoint(
         Effective sample size. Caps the evaluated path at
         ``floor(n_eff) - 2`` steps; a non-finite value disables that cap.
     p_candidates : int
-        Number of candidate features before screening or pruning. Sets the
-        survivor count ``max(1, p_candidates - L_eff + 1)`` used by the
-        analytic floor cross-check.
+        Number of candidate features before screening or pruning, floored at
+        one. Sets the rank envelope and the survivor count for the tail check.
 
     Returns
     -------
     selected_k : int
-        Position of the last pre-tail gain above the noise threshold; the
-        effective floor ``min(min_k, L_eff)`` when none exceeds it; the
-        effective maximum when the tail is not noise or leaves no pre-tail
-        range; ``0`` when no step is evaluable.
+        Position of the last pre-tail gain passing both thresholds, raised
+        to at least ``min(min_k, L_eff)``. Returns that floor if none pass,
+        the effective maximum when the tail is not noise or leaves no
+        pre-tail range, and ``0`` when no step is evaluable.
     diagnostics : DataFrame
         One row per evaluated step with ``k``, ``objective``, ``gain``,
         ``log_scaled_gain``, ``objective_scale``, ``n_eff``, ``floor_mu``,
         ``floor_sigma``, ``analytic_floor_median``, ``threshold``,
         ``tail_width``, ``floor_not_reached``, ``exceeds``, and ``selected``.
-        The floor columns are NaN on the degenerate branches. Empty when no
-        step is evaluable.
+        ``threshold`` is the empirical log threshold and ``exceeds`` requires
+        both tests. The floor columns are NaN on the degenerate branches.
+        Empty when no step is evaluable.
 
     Raises
     ------
@@ -573,8 +570,10 @@ def select_k_changepoint(
     ``floor_window`` is a fraction, or that many steps when it is an integer;
     the floor is ``mu = median(x_W)`` and ``sigma = 1.4826 * MAD(x_W)``, and
     the threshold is ``mu + floor_z * sigma``. Before thresholding, ``x`` is
-    median-smoothed so one heavy-tailed null spike cannot extend k. The
-    analytic cross-check compares ``mu`` against
+    median-smoothed so one heavy-tailed null spike cannot extend k. At rank
+    ``t`` the unsmoothed ``objective_scale * gain_t`` must also exceed
+    ``chi2.isf(min(1, 2 * Phi(-floor_z) * t / p_candidates), df=1)``, where
+    ``Phi`` is the standard normal CDF. A separate tail check compares ``mu`` against
     ``log(chi2.isf(-expm1(log(0.5) / m_tail), df=1))``, the null median of a
     maximum over ``m_tail`` survivors. Cost is ``O(L * width)`` for the
     smoothing pass, negligible beside the path itself.
@@ -653,9 +652,11 @@ def select_k_changepoint(
             tail = x_used[-tail_width:]
             floor_mu = float(np.median(tail))
             floor_sigma = float(1.4826 * np.median(np.abs(tail - floor_mu)))
-            m_tail = max(1, int(p_candidates) - effective_max + 1)
+            p = max(1, int(p_candidates))
+            m_tail = max(1, p - effective_max + 1)
             analytic = float(np.log(chi2.isf(-np.expm1(np.log(0.5) / m_tail), df=1)))
-            threshold = floor_mu + float(config.floor_z) * floor_sigma
+            z = float(config.floor_z)
+            threshold = floor_mu + z * floor_sigma
             floor_not_reached = bool(floor_mu > analytic + 3.0 * floor_sigma)
             if floor_not_reached:
                 warnings.warn(
@@ -666,10 +667,14 @@ def select_k_changepoint(
                 selected_k = effective_max
                 exceeds = np.zeros(effective_max, dtype=bool)
             else:
-                exceeds = x_used > threshold
+                alpha = chi2.sf(z * z, df=1)  # 2 * Phi(-z)
+                tail_prob = np.clip(alpha * ks / p, np.finfo(float).tiny, 1.0)
+                envelope = chi2.isf(tail_prob, df=1)
+                exceeds = (x_used > threshold) & (scale * gains > envelope)
                 pre_exceeds = np.flatnonzero(exceeds[:pre_tail])
                 floor = max(0, min(int(config.min_k), effective_max))
-                selected_k = int(pre_exceeds[-1] + 1) if pre_exceeds.size else floor
+                last = int(pre_exceeds[-1] + 1) if pre_exceeds.size else 0
+                selected_k = max(floor, last)
 
     objective = objective_eval[:effective_max]
     diag = pd.DataFrame(
