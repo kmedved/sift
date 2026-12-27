@@ -369,6 +369,54 @@ def test_shadow_mode_rows_runs():
     assert isinstance(selected, list)
 
 
+@pytest.mark.catboost
+def test_boruta_holdout_cannot_make_a_constant_training_feature_predictive():
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(98)
+    X = rng.normal(size=(400, 4))
+    X[:300, 0] = 1.0
+    X[:300:2, 0] = np.nan
+    X[300:, 0] = 2.0
+    y = np.zeros(400)
+    y[:300:2] = 1.0  # Only the missingness pattern predicts the training target.
+    y[300:] = rng.normal(size=100)
+    selector = BorutaSelector(
+        estimator=catboost.CatBoostRegressor(
+            iterations=20, depth=3, thread_count=1, allow_writing_files=False, verbose=False
+        ),
+        importance="shap",
+        importance_data="test",
+        test_size=0.25,
+        max_iter=10,
+        random_state=0,
+    ).fit(X, y, time=np.arange(400))
+
+    assert selector.status_[0] == -1
+    assert selector.hits_[0] == 0
+    assert selector.mean_importance_[0] == 0.0
+
+
+@pytest.mark.catboost
+@pytest.mark.parametrize("mode, fill", [("test", 2.0), ("train", 5.0)])
+def test_boruta_imputation_matches_explicit_fill(mode, fill):
+    pytest.importorskip("catboost")
+    # The positive-weight training mean is 2. The original full-column mean is 5.
+    X = np.array([np.nan, 1.0, 3.0, 11.0, 1.0, 3.0, np.inf, 11.0])[:, None]
+    weights = np.ones(8)
+    weights[3] = 0.0
+    time = np.arange(8)
+
+    def fit(values):
+        return BorutaSelector(
+            importance="shap", importance_data=mode, test_size=0.25, max_iter=1, n_estimators=10
+        ).fit(values, time, sample_weight=weights, time=time)
+
+    actual = fit(X)
+    expected = fit(np.where(np.isfinite(X), X, fill))
+    np.testing.assert_allclose(actual.mean_importance_, expected.mean_importance_)
+    np.testing.assert_allclose(actual.shadow_thresholds_, expected.shadow_thresholds_)
+
+
 def test_boruta_importance_data_test_builds_shadows_after_split(monkeypatch):
     n = 40
     rng = np.random.default_rng(0)

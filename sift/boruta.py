@@ -593,20 +593,38 @@ class BorutaSelector(SelectorMixin, BaseEstimator):
                     "train and held-out rows."
                 )
 
+            X_train, X_eval = X[train_idx], X[test_idx]
+            w_fit_train = w_fit[train_idx] if w_fit is not None else None
+            train_missing = ~np.isfinite(X_train)
+            eval_missing = ~np.isfinite(X_eval)
+            if train_missing.any() or eval_missing.any():
+                # Fit the fill values on this split before permuting either partition.
+                observed = ~train_missing
+                if w_fit_train is not None:
+                    observed &= w_fit_train[:, None] > 0
+                counts = observed.sum(axis=0)
+                means = np.divide(
+                    X_train.sum(axis=0, where=observed),
+                    counts,
+                    out=np.zeros(X_train.shape[1]),
+                    where=counts > 0,
+                )
+                np.copyto(X_train, means, where=train_missing)
+                np.copyto(X_eval, means, where=eval_missing)
+
             X_train = make_shadow_matrix(
-                X[train_idx],
+                X_train,
                 groups_part=groups[train_idx] if groups is not None else None,
                 time_part=time[train_idx] if time is not None else None,
                 seed_part=seed,
             )
             X_eval = make_shadow_matrix(
-                X[test_idx],
+                X_eval,
                 groups_part=groups[test_idx] if groups is not None else None,
                 time_part=time[test_idx] if time is not None else None,
                 seed_part=seed + 1,
             )
             y_train, y_eval = y[train_idx], y[test_idx]
-            w_fit_train = w_fit[train_idx] if w_fit is not None else None
             _fit_estimator(
                 est, X_train, y_train, w_fit_train, require_sample_weight=True
             )
@@ -1059,8 +1077,9 @@ class BorutaSelector(SelectorMixin, BaseEstimator):
         if shadow_method in ("block", "circular_shift") and time is None:
             raise ValueError(f"shadow_method='{shadow_method}' requires time")
 
-        X_arr = X_arr.copy()
-        _impute_nonfinite_inplace(X_arr)
+        if self.importance_data == "train":
+            X_arr = X_arr.copy()
+            _impute_nonfinite_inplace(X_arr)
 
         base_est = self._get_default_estimator(y_arr)
         if isinstance(self.n_estimators, str):
