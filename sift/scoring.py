@@ -60,7 +60,9 @@ def _r2(model, X: np.ndarray | None, y: np.ndarray, w: np.ndarray) -> float:
     y_mean = np.average(y_true, weights=sample_weight)
     ss_res = np.average((y_true - y_pred) ** 2, weights=sample_weight)
     ss_tot = np.average((y_true - y_mean) ** 2, weights=sample_weight)
-    return float(1 - ss_res / (ss_tot + 1e-10))
+    if ss_tot == 0.0:
+        return 1.0 if ss_res == 0.0 else 0.0
+    return float(1.0 - ss_res / ss_tot)
 
 
 def _accuracy(model, X: np.ndarray | None, y: np.ndarray, w: np.ndarray) -> float:
