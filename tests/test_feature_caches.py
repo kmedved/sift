@@ -22,6 +22,7 @@ from sift import (
     select_jmim,
     select_mrmr,
 )
+from sift.estimators import copula
 from sift.selection.knockoff_filter import sample_knockoffs
 from sift.selectors import KnockoffSelector, MRMRSelector
 
@@ -441,3 +442,24 @@ def test_gaussian_cache_rejects_call_time_sample_weight():
     weights = np.linspace(0.5, 1.5, len(X))
     with pytest.raises(ValueError, match="fixed by the supplied cache"):
         select_cefsplus(X, y, k=2, cache=cache, sample_weight=weights, verbose=False)
+
+
+def test_radix_rank_transform_matches_introsort_path_on_special_values(monkeypatch):
+    if not copula._RADIX_ARGSORT_COMPILED:
+        pytest.skip("the radix kernel needs the Numba JIT")
+    rng = np.random.default_rng(11)
+    n = 20_000
+    special = np.array(
+        [np.nan, np.copysign(np.nan, -1.0), np.inf, -np.inf, 0.0, -0.0, 1.5, -2.25]
+    )
+    X = np.column_stack(
+        [rng.choice(special, size=n), np.round(rng.normal(size=n), 1), rng.normal(size=n)]
+    )
+    np.testing.assert_array_equal(
+        copula._radix_argsort_float64(X[:, 0].copy()), np.argsort(X[:, 0], kind="stable")
+    )
+    weights = (np.ones(n), rng.lognormal(sigma=0.6, size=n))
+    radix = [copula.weighted_rank_gauss_2d(X, w) for w in weights]
+    monkeypatch.setattr(copula, "_RADIX_ARGSORT_COMPILED", False)
+    for w, Z in zip(weights, radix):
+        np.testing.assert_array_equal(copula.weighted_rank_gauss_2d(X, w), Z)
