@@ -236,6 +236,9 @@ def _validation_corr_for_path(
     Z_path = local_standardize(Z_val[:, path], w_val)
     zy_path = local_standardize(zy_val, w_val).reshape(-1)
     R_val = weighted_correlation_matrix(Z_path, w_val, backend="blas")
+    # The correlation helper forces a unit diagonal. A zero validation
+    # column contributes nothing to the prediction, including its square.
+    np.fill_diagonal(R_val, np.any(Z_path, axis=0))
     r_val = weighted_corr_with_vector(Z_path, zy_path, w_val)
     return np.ascontiguousarray(R_val, dtype=np.float64), np.asarray(r_val, dtype=np.float64)
 
@@ -476,7 +479,7 @@ def _fold_score_arrays(
                 y_va = y_orig[val_idx]
             if within is not None:
                 from sift.selection.within import (
-                    fit_within_transform,
+                    fit_transform_within,
                     require_seen_within_validation_levels,
                 )
 
@@ -484,8 +487,7 @@ def _fold_score_arrays(
                 g_va = None if groups_cache is None else groups_cache[val_idx]
                 t_tr = None if time_cache is None else time_cache[train_idx]
                 t_va = None if time_cache is None else time_cache[val_idx]
-                fitted = fit_within_transform(within, X_tr, y_tr, g_tr, t_tr, w_train)
-                X_tr, y_tr = fitted.transform(X_tr, y_tr, g_tr, t_tr)
+                X_tr, y_tr, fitted = fit_transform_within(within, X_tr, y_tr, g_tr, t_tr, w_train)
                 require_seen_within_validation_levels(
                     fitted, g_va, t_va, tally=within_tally
                 )
@@ -559,7 +561,7 @@ def _fold_score_arrays(
             ]
         elif within is not None:
             from sift.selection.within import (
-                fit_within_transform,
+                fit_transform_within,
                 require_seen_within_validation_levels,
             )
 
@@ -569,8 +571,7 @@ def _fold_score_arrays(
             g_va = None if groups_cache is None else groups_cache[val_idx]
             t_tr = None if time_cache is None else time_cache[train_idx]
             t_va = None if time_cache is None else time_cache[val_idx]
-            fitted = fit_within_transform(within, X_tr, y_tr, g_tr, t_tr, w_train)
-            X_tr, y_tr = fitted.transform(X_tr, y_tr, g_tr, t_tr)
+            X_tr, y_tr, fitted = fit_transform_within(within, X_tr, y_tr, g_tr, t_tr, w_train)
             require_seen_within_validation_levels(fitted, g_va, t_va, tally=within_tally)
             X_va, y_va = fitted.transform(X_va, y_va, g_va, t_va)
             Z_train = weighted_rank_gauss_2d(X_tr, w_train, n_jobs=1, rank_backend="serial")
