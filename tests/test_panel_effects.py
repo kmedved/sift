@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import sift
+import sift.selection.within as within_mod
 from sift.selection.auto_k import AutoKConfig
 from sift.selection.within import (
     TWO_WAY_MAX_ITERATIONS,
@@ -117,7 +118,6 @@ def test_two_way_unbalanced_weighted_matches_converged_oracle():
     assert X_out == pytest.approx(X_ref, abs=1e-08)
     assert y_out == pytest.approx(y_ref, abs=1e-08)
     assert fitted.converged is True
-    assert fitted.n_iterations > 5
     assert fitted.n_iterations <= TWO_WAY_MAX_ITERATIONS
 
 
@@ -317,8 +317,15 @@ def _two_way_least_squares_residual(values, groups, time):
     return values - design @ coef
 
 
-def test_two_way_iteration_cap_warns_and_reports_non_convergence():
+def test_two_way_iteration_cap_warns_and_reports_non_convergence(monkeypatch):
     X, y, g, t = _staircase_panel()
+    exact = _two_way_least_squares_residual(X.to_numpy(), g, t)
+    solved = fit_within_transform("two_way", X.to_numpy(), y, g, t, np.ones(g.size))
+    X_solved, _ = solved.transform(X.to_numpy(), y, g, t)
+    assert solved.converged is True
+    assert X_solved == pytest.approx(exact, abs=1e-10)
+    # Without the direct solve the same panel runs into the pass cap.
+    monkeypatch.setattr(within_mod, "TWO_WAY_DIRECT_MAX_LEVELS", 0)
     with pytest.warns(UserWarning) as rec:
         result = sift.select_cefsplus(
             X,
@@ -344,7 +351,6 @@ def test_two_way_iteration_cap_warns_and_reports_non_convergence():
     with pytest.warns(UserWarning, match="pass cap"):
         fitted = fit_within_transform("two_way", X.to_numpy(), y, g, t, np.ones(g.size))
     X_capped, _ = fitted.transform(X.to_numpy(), y, g, t)
-    exact = _two_way_least_squares_residual(X.to_numpy(), g, t)
     assert np.abs(X_capped - exact).max() > 1e-06
     assert fitted.max_residual == residual
 
