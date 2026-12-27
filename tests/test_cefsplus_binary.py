@@ -116,6 +116,29 @@ def test_block_gram_scores_match_row_level_scores():
     np.testing.assert_allclose(gram_scores, row_scores, rtol=1e-10, atol=1e-10)
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_score_test_row_blocks_match_direct_formula(order):
+    rng = np.random.default_rng(104)
+    n = 9000  # spans several row blocks in either memory order
+    Z = np.array(rng.normal(size=(n, 5)), order=order)
+    w = rng.uniform(0.5, 1.5, size=n)
+    w[0] = 0.0
+    Z[0, 1] = 1e160  # Z**2 overflows, but the row carries no weight
+    Z[1, 2] = np.nan
+    y = (rng.normal(size=n) + Z[:, 0] > 0.0).astype(float)
+    p = np.full(n, 0.4)
+    Z.setflags(write=False)
+
+    scores, failures, invalid = logistic_score_test_scores(Z, y, w, p, ridge=1e-4)
+
+    W = w * p * (1.0 - p)
+    cond = np.sum(W[:, None] * Z * Z, axis=0) + 1e-4 - (W @ Z) ** 2 / np.sum(W)
+    expected = 0.5 * (Z.T @ (w * (y - p))) ** 2 / cond
+    expected[2] = -np.inf
+    assert (failures, invalid) == (0, 1)
+    np.testing.assert_allclose(scores, expected, rtol=1e-9)
+
+
 def test_exact_path_adjusts_score_after_selected_feature_refit(monkeypatch):
     X, y = _classification_frame(seed=24)
     calls = []
