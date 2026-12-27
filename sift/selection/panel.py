@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 
 import numpy as np
 
@@ -126,6 +126,102 @@ def _candidate_order(
         pick = np.argpartition(np.abs(r[eligible]), -top_m_eff)[-top_m_eff:]
         return eligible[pick].astype(np.int64)
     return eligible.astype(np.int64, copy=False)
+
+
+def _weighted_cross_corr(
+    A: np.ndarray,
+    B: np.ndarray,
+    w: np.ndarray,
+    batch_size: int = 50_000,
+) -> np.ndarray:
+    """Weighted cross-correlation ``A' diag(w) B / sum(w)`` of standardized columns."""
+    out = np.zeros((A.shape[1], B.shape[1]), dtype=np.float64)
+    for start in range(0, A.shape[0], batch_size):
+        rows = slice(start, start + batch_size)
+        # Same stale floating-point-flag guard as weighted_correlation_matrix_blas.
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            out += (A[rows] * w[rows, None]).T @ B[rows]
+    if not np.isfinite(out).all():
+        raise FloatingPointError("Weighted cross-correlation was non-finite")
+    out /= float(w.sum())
+    return np.clip(out, -0.999999, 0.999999, out=out)
+
+
+def _refill_pruned_candidates(
+    cand: np.ndarray,
+    R_cand: np.ndarray,
+    screened: np.ndarray,
+    r: np.ndarray,
+    w: np.ndarray,
+    threshold: float,
+    *,
+    pool: np.ndarray | None,
+    R_all: np.ndarray | None,
+    columns: Callable[[np.ndarray], np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Refill a pruned panel to the screened width from lower-ranked columns.
+
+    ``cand`` holds the survivors of ``greedy_corr_prune`` over ``screened``
+    (the ``top_m`` screen) and stays the head of the result. The walk then
+    continues down the rest of the pool in descending ``|r|`` (ties by
+    position), keeping a column only while its absolute correlation with
+    every kept column is below ``threshold``, until ``len(screened)`` columns
+    are kept or the pool is exhausted. That equals a sequential prune of the
+    whole ranked pool cut at the screened width, but only ever forms
+    ``top_m``-wide correlation blocks: ``R_all`` lookups when the cache has
+    them, otherwise weighted BLAS products of ``columns(positions)``
+    (standardized float64 columns), ``O(n * p * top_m)`` at worst.
+    """
+    target = int(screened.size)
+    eligible = (
+        np.arange(len(r), dtype=np.int64)
+        if pool is None
+        else np.asarray(pool, dtype=np.int64)
+    )
+    if cand.size >= target or eligible.size <= target:
+        return cand, R_cand
+    n_head = int(cand.size)
+    abs_r = np.abs(r)
+    rest = np.setdiff1d(eligible, screened)
+    rest = rest[np.argsort(-abs_r[rest], kind="stable")]
+    if R_all is not None:
+        R_all = np.asarray(R_all)
+    else:
+        Z_kept = columns(cand)
+    for start in range(0, rest.size, target):
+        if cand.size >= target:
+            break
+        chunk = rest[start : start + target]
+        if R_all is not None:
+            cross = np.asarray(R_all[np.ix_(chunk, cand)], dtype=np.float64)
+        else:
+            Z_chunk = columns(chunk)
+            cross = _weighted_cross_corr(Z_chunk, Z_kept, w)
+        alive = ~(np.abs(cross) >= threshold).any(axis=1)
+        if not alive.any():
+            continue
+        chunk = chunk[alive]
+        if R_all is not None:
+            R_chunk = np.asarray(R_all[np.ix_(chunk, chunk)], dtype=np.float64)
+        else:
+            Z_chunk = Z_chunk[:, alive]
+            R_chunk = weighted_correlation_matrix(Z_chunk, w, backend="blas")
+        keep = greedy_corr_prune(
+            np.arange(chunk.size, dtype=np.int64),
+            R_chunk,
+            abs_r[chunk],
+            threshold,
+        )[: target - cand.size]
+        cand = np.concatenate([cand, chunk[keep]])
+        if R_all is None:
+            Z_kept = np.concatenate([Z_kept, Z_chunk[:, keep]], axis=1)
+    if cand.size == n_head:
+        return cand, R_cand
+    if R_all is not None:
+        R_cand = np.ascontiguousarray(R_all[np.ix_(cand, cand)], dtype=np.float64)
+    else:
+        R_cand = weighted_correlation_matrix(Z_kept, w, backend="blas")
+    return cand, R_cand
 
 
 def _block_candidate_order(
@@ -270,8 +366,23 @@ def _panel_from_corr(
                 np.abs(r[cand]),
                 corr_prune_eff,
             )
+        screened = cand
         cand = cand[keep]
         R_cand = np.ascontiguousarray(R_cand[np.ix_(keep, keep)], dtype=np.float64)
+        if not use_block_screen:
+            cand, R_cand = _refill_pruned_candidates(
+                cand,
+                R_cand,
+                screened,
+                r,
+                np.asarray(w, dtype=np.float64).ravel(),
+                corr_prune_eff,
+                pool=pool,
+                R_all=R_all,
+                columns=lambda cols: np.ascontiguousarray(
+                    np.take(np.asarray(Z), cols, axis=1), dtype=np.float64
+                ),
+            )
 
     if protect_arr.size:
         protect_unique = []
@@ -555,9 +666,23 @@ def local_corr_panel(
                 np.abs(r[cand]),
                 corr_prune_eff,
             )
+            screened = cand
             cand = cand[keep]
             R_cand = np.ascontiguousarray(
                 R_cand[np.ix_(keep, keep)], dtype=np.float64
+            )
+            cand, R_cand = _refill_pruned_candidates(
+                cand,
+                R_cand,
+                screened,
+                r,
+                w_arr,
+                corr_prune_eff,
+                pool=None,
+                R_all=None,
+                columns=lambda cols: globals()["local_standardize"](
+                    Z_arr, w_arr, columns=cols
+                ),
             )
         rel = gaussian_mi_from_corr(r)
         kish, weight_sum = effective_sample_sizes(w_arr)

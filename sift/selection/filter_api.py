@@ -1422,7 +1422,9 @@ def select_cefsplus(
         ``(0, 1]`` such as ``0.95`` greedily drops any candidate whose
         absolute correlation with a better-scoring survivor reaches the
         threshold -- useful when duplicate suppression matters more than
-        recovering suppressors.
+        recovering suppressors.  Pruned slots are refilled from the next
+        most relevant features, so the panel still holds ``top_m``
+        mutually distinct candidates unless the pool runs out first.
     cat_features : list of str or None, default None
         Categorical columns to encode.  ``None`` with a DataFrame ``X`` means
         every object, category, and string column.

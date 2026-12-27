@@ -1259,7 +1259,9 @@ def select_cached(
         Redundancy prefilter applied to the screened panel.  ``"auto"`` and
         ``None`` both mean no pruning, which keeps suppressor pairs eligible.
         A float in ``(0, 1]`` greedily drops any candidate whose absolute
-        correlation with a better-scoring survivor reaches the threshold.
+        correlation with a better-scoring survivor reaches the threshold,
+        then refills the pruned slots from the next most relevant features
+        until ``top_m`` candidates survive or the pool runs out.
     return_objective : bool, default False
         Also return the cumulative Gaussian-MI objective along the selected
         path.  Cannot be combined with ``return_result=True``.

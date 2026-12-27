@@ -38,6 +38,7 @@ from sift.estimators.joint_mi import (
     quantile_bin_matrix,
 )
 from sift.estimators.relevance import ks_classif
+from sift.selection.panel import build_candidate_panel, local_corr_panel
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,62 @@ def test_cached_gaussian_methods_can_opt_into_corr_prune():
     _, y, cache = _duplicate_signal_cache()
     selected = select_cached(cache, y, k=4, method="jmi", top_m=6, corr_prune=0.95)
     assert len(selected) == 1
+
+
+def _sequential_prune(R, r, threshold, top_m, pool):
+    kept: list[int] = []
+    for col in pool[np.argsort(-np.abs(r[pool]), kind="stable")]:
+        if len(kept) == top_m:
+            break
+        if not np.any(np.abs(R[col, kept]) >= threshold):
+            kept.append(int(col))
+    return np.asarray(kept, dtype=np.int64)
+
+
+@pytest.mark.parametrize("compute_Rxx", [True, False])
+def test_corr_prune_refills_the_panel_past_collinear_families(compute_Rxx):
+    rng = np.random.default_rng(5)
+    n, families, windows, top_m = (600, 12, 6, 8)
+    p = families * windows
+    base = rng.normal(size=(n, families))
+    # Signal families are near-duplicates (|corr| > 0.9); the noisier tail
+    # straddles the threshold so several windows of one family can survive.
+    spread = np.repeat(np.linspace(0.15, 0.5, families), windows)
+    X = pd.DataFrame(
+        np.repeat(base, windows, axis=1) + spread * rng.normal(size=(n, p)),
+        columns=[f"f{j}" for j in range(p)],
+    )
+    y = base[:, :6] @ np.linspace(1.0, 0.5, 6) + 0.5 * rng.normal(size=n)
+    w = rng.lognormal(sigma=0.5, size=n)
+    cache = build_cache(X, sample_weight=w, subsample=None, compute_Rxx=compute_Rxx)
+    full = build_candidate_panel(cache, y, 6, top_m=p)
+    include = np.array([40])
+    for protect, pool in ((None, np.arange(p)), (include, np.delete(np.arange(p), include))):
+        panel = build_candidate_panel(
+            cache,
+            y,
+            6,
+            top_m=top_m,
+            corr_prune=0.9,
+            protect_valid=protect,
+            pool_valid=None if protect is None else pool,
+        )
+        n_protect = 0 if protect is None else protect.size
+        np.testing.assert_array_equal(panel.cand[:n_protect], include[:n_protect])
+        np.testing.assert_array_equal(
+            panel.cand[n_protect:], _sequential_prune(full.R, full.r, 0.9, top_m, pool)
+        )
+        assert panel.cand.size == n_protect + top_m
+
+    zy = weighted_rank_gauss_1d(y, cache.sample_weight)
+    local_full = local_corr_panel(cache.Z, zy, w, top_m=p, corr_prune=None, method="cefsplus")
+    local = local_corr_panel(cache.Z, zy, w, top_m=top_m, corr_prune=0.9, method="cefsplus")
+    np.testing.assert_array_equal(
+        local.cand, _sequential_prune(local_full.R, local_full.r, 0.9, top_m, np.arange(p))
+    )
+
+    selected = select_cached(cache, y, k=6, top_m=top_m, corr_prune=0.9)
+    assert sorted(int(name[1:]) // windows for name in selected) == list(range(6))
 
 
 def _weighted_rank_gauss_1d_reference(x: np.ndarray, w: np.ndarray) -> np.ndarray:
