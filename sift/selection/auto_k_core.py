@@ -204,6 +204,12 @@ def time_holdout_split(
     return order[:cut].astype(np.int64, copy=False), order[cut:].astype(np.int64, copy=False)
 
 
+def _prefix_columns(X, width: int):
+    if isinstance(X, pd.DataFrame):
+        return X.iloc[:, :width]
+    return X[:, :width]
+
+
 def numeric_train_val(X_train, X_val) -> tuple[np.ndarray, np.ndarray]:
     """Convert train/validation path matrices to scaled finite arrays."""
     if isinstance(X_train, pd.DataFrame):
@@ -283,10 +289,23 @@ def evaluate_numeric_prefixes(
     sample_weight_supplied: bool = True,
 ) -> dict[int, float]:
     """Evaluate all prefix sizes on an already-built feature path."""
-    if X_train_path.shape[1] == 0:
+    # Callers have already expanded block steps to cumulative column widths.
+    n_columns = X_train_path.shape[1]
+    width = max((k for k in k_grid if k <= n_columns), default=0)
+    if width == 0:
         return {k: np.inf for k in k_grid}
     if ridge_alpha_strategy not in {"per_prefix", "full_path"}:
         raise ValueError("ridge_alpha_strategy must be 'per_prefix' or 'full_path'")
+
+    if width < n_columns:
+        X_train_path = _prefix_columns(X_train_path, width)
+        X_val_path = _prefix_columns(X_val_path, width)
+
+    positive = w_train > 0
+    if not positive.all():
+        X_train_path = X_train_path[positive]
+        y_train = y_train[positive]
+        w_train = split_weights(w_train, positive, "train")
 
     Xtr_s, Xva_s = numeric_train_val(X_train_path, X_val_path)
     scores: dict[int, float] = {}
