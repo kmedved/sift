@@ -21,7 +21,7 @@ from sift import (
     select_jmim,
     select_mrmr,
 )
-from sift._preprocess import validate_inputs
+from sift._preprocess import ensure_weights, validate_inputs
 from sift.estimators import joint_mi as jmi
 from sift.estimators.copula import (
     greedy_corr_prune,
@@ -37,7 +37,7 @@ from sift.estimators.joint_mi import (
     ksg_joint_mi,
     quantile_bin_matrix,
 )
-from sift.estimators.relevance import ks_classif
+from sift.estimators.relevance import CLASSIFICATION_BLOCK_SIZE, f_classif, ks_classif
 from sift.selection.panel import build_candidate_panel, local_corr_panel
 
 
@@ -693,8 +693,6 @@ def test_cefsplus_loop_matches_dense_objective_and_is_blas_free():
 
 
 def test_ensure_weights_is_stable_for_representative_constant_rescalings():
-    from sift._preprocess import ensure_weights
-
     rng = np.random.default_rng(1)
     w = rng.uniform(0.5, 2.0, size=500)
     base = ensure_weights(w, 500)
@@ -703,17 +701,9 @@ def test_ensure_weights_is_stable_for_representative_constant_rescalings():
         np.testing.assert_array_equal(ensure_weights(w * scale, 500), base)
 
 
-def test_f_classif_bounded_blocks_match_scalar_reference():
-    from sift.estimators.relevance import CLASSIFICATION_BLOCK_SIZE, f_classif
-
-    rng = np.random.default_rng(4321)
-    n = 90
-    p = CLASSIFICATION_BLOCK_SIZE + 19
-    n_classes = 7
-    X = rng.normal(size=(n, p))
-    y = rng.integers(0, n_classes, size=n).astype(np.float64)
-    y[:n_classes] = np.arange(n_classes)
-    w = rng.uniform(0.2, 2.0, size=n)
+def _scalar_anova(X, y, w):
+    p = X.shape[1]
+    n_classes = int(y.max()) + 1
     expected = np.empty(p)
     class_weights = np.array([w[y == cls].sum() for cls in range(n_classes)])
     w_sum = float(w.sum())
@@ -728,8 +718,53 @@ def test_f_classif_bounded_blocks_match_scalar_reference():
             centered = X[mask, j] - mean_cls
             ss_within += float(np.dot(w[mask], centered * centered))
         expected[j] = ss_between / (n_classes - 1) / (ss_within / (w_sum - n_classes))
+    return expected
+
+
+def test_f_classif_bounded_blocks_match_scalar_reference():
+    rng = np.random.default_rng(4321)
+    n = 90
+    p = CLASSIFICATION_BLOCK_SIZE + 19
+    n_classes = 7
+    X = rng.normal(size=(n, p))
+    y = rng.integers(0, n_classes, size=n).astype(np.float64)
+    y[:n_classes] = np.arange(n_classes)
+    w = rng.uniform(0.2, 2.0, size=n)
+    expected = _scalar_anova(X, y, w)
     actual = f_classif(X, y, w)
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("offset,weighted", [(1.7e9, False), (1e8, True)])
+def test_f_classif_large_offset_noise_does_not_outrank_signal(offset, weighted):
+    rng = np.random.default_rng(9)
+    n = 2000
+    y = rng.integers(0, 2, size=n)
+    X = rng.normal(size=(n, 4))
+    X[:, 3] += 2 * y
+    X[:, 0] += offset
+    sample_weight = rng.uniform(0.5, 1.5, size=n) if weighted else None
+    w = ensure_weights(sample_weight, n)
+    expected = _scalar_anova(X - X.mean(axis=0), y, w)
+    np.testing.assert_allclose(f_classif(X, y, w), expected, rtol=1e-6)
+    selected = select_mrmr(
+        X,
+        y,
+        k=1,
+        task="classification",
+        estimator="classic",
+        sample_weight=sample_weight,
+        subsample=None,
+        verbose=False,
+    )
+    assert selected == ["x3"]
+
+
+def test_f_classif_weighted_perfect_separator_and_constant_with_offset():
+    y = np.tile([0, 1], 100)
+    w = np.random.default_rng(9).uniform(0.5, 1.5, size=len(y))
+    X = np.column_stack([1.7e9 + 3.25 * y, np.full(len(y), 1.7e9)])
+    np.testing.assert_array_equal(f_classif(X, y, w), [1.0 / np.finfo(float).eps, 0.0])
 
 
 def test_cefsplus_callback_bridge_matches_compiled_core(contract_data):
