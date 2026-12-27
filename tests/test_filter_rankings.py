@@ -797,6 +797,19 @@ def test_binned_information_xor_and_redundant_bit():
     np.testing.assert_allclose(score, [np.log(2), 0], atol=1e-14)
 
 
+@pytest.mark.parametrize("selector", [select_jmi, select_jmim])
+def test_binned_jmi_ranks_weak_binary_signal_above_continuous_noise(selector):
+    rng = np.random.default_rng(0)
+    n = 5000
+    signal = rng.normal(size=n)
+    binary = rng.integers(0, 2, size=n)
+    noise = rng.normal(size=(n, 50))
+    logit = signal + 0.3 * (2 * binary - 1)
+    y = (rng.random(n) < 1.0 / (1.0 + np.exp(-logit))).astype(int)
+    X = pd.DataFrame(np.column_stack([signal, binary, noise])).add_prefix("f")
+    assert selector(X, y, k=2, task="classification", verbose=False) == ["f0", "f1"]
+
+
 def test_ksg_information_matches_exhaustive_neighbor_counts():
     rng = np.random.default_rng(123)
     pair = rng.normal(size=(35, 2))
