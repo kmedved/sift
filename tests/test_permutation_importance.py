@@ -8,7 +8,7 @@ import pickle
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 from sklearn.metrics import (
     balanced_accuracy_score,
     log_loss,
@@ -566,3 +566,48 @@ def test_grouped_circular_drops_match_seeded_rolls_with_ties_and_singleton():
         loss = np.average((y - model.predict(shifted)) ** 2, weights=weights)
         expected.append(result.baseline_score + loss)
     np.testing.assert_array_equal(result.importances_[0], expected)
+
+
+@pytest.mark.parametrize("missing", [None, np.nan])
+@pytest.mark.parametrize("method", ["within_group", "circular_shift", "block"])
+def test_missing_group_labels_form_one_final_group(missing, method):
+    codes = np.array([9, 2, 1, 9, 1, 2, 9, 1, 2, 9])
+    labels = np.array([missing if c == 9 else int(c) for c in codes], dtype=object)
+    X = np.arange(20.0).reshape(10, 2)
+    options = dict(method=method, time=np.arange(10), block_size=2, seed=3)
+    for axis in ("rows", "columns"):
+        np.testing.assert_array_equal(
+            permute_matrix(X, groups=labels, axis=axis, **options),
+            permute_matrix(X, groups=codes, axis=axis, **options),
+        )
+    model = LinearRegression().fit(X, X[:, 0])
+    options = dict(time=np.arange(10), permute_method=method, n_repeats=2)
+    pd.testing.assert_frame_equal(
+        permutation_importance(model, X, X[:, 0], groups=labels, **options),
+        permutation_importance(model, X, X[:, 0], groups=codes, **options),
+        check_exact=True,
+    )
+
+
+@pytest.mark.parametrize("dataframe", [True, False])
+@pytest.mark.parametrize("grouped", [True, False])
+def test_ridge_drops_match_validated_predict_exactly(dataframe, grouped):
+    X, y = _regression_problem(dataframe=dataframe)
+    if dataframe:
+        X["count"] = np.arange(len(X)) % 7
+    model = Ridge().fit(X, y)
+
+    class Wrapped:
+        def predict(self, X):
+            return model.predict(X)
+
+    options = dict(
+        groups=np.arange(len(y)) % 9 if grouped else None,
+        sample_weight=np.arange(len(y)) % 4,
+        n_repeats=3,
+        return_result=True,
+    )
+    actual = permutation_importance(model, X, y, **options)
+    expected = permutation_importance(Wrapped(), X, y, **options)
+    np.testing.assert_array_equal(actual.importances_, expected.importances_)
+    pd.testing.assert_frame_equal(actual.ranking_, expected.ranking_, check_exact=True)
