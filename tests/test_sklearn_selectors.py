@@ -12,8 +12,9 @@ from scipy import sparse
 from sklearn import config_context
 from sklearn.exceptions import NotFittedError
 from sklearn.linear_model import Ridge
-from sklearn.model_selection import GroupKFold, cross_validate
+from sklearn.model_selection import GroupKFold, KFold, cross_validate
 from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 import sift
 import sift.selectors as selectors_mod
@@ -216,6 +217,54 @@ def test_group_metadata_routes_through_pipeline_cross_validate():
         estimator.steps[0][1].get_support(indices=True).tolist()
         for estimator in result["estimator"]
     ] == [[0], [0], [0]]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        sift.MRMRSelector(k=2, verbose=False),
+        sift.JMISelector(k=2, verbose=False),
+        sift.JMIMSelector(k=2, verbose=False),
+        sift.CEFSPlusSelector(k=2, verbose=False),
+        sift.CEFSPlusBinarySelector(k=2, verbose=False),
+        sift.KnockoffSelector(q=0.5, verbose=False),
+    ],
+    ids=lambda selector: type(selector).__name__,
+)
+def test_pipeline_names_survive_a_step_that_drops_dataframe_columns(selector):
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(150, 5)), columns=list("abcde"))
+    y = 3 * X["c"] + 2 * X["a"] + rng.normal(scale=0.1, size=150)
+    if isinstance(selector, sift.CEFSPlusBinarySelector):
+        y = (y > 0).astype(int)
+    pipe = make_pipeline(StandardScaler(), selector).fit(X, y)
+    names = pipe.get_feature_names_out().tolist()
+    assert set(names) == {"a", "c"}
+    np.testing.assert_allclose(
+        pipe.transform(X), StandardScaler().fit_transform(X[names]), atol=1e-12
+    )
+    with pytest.raises(ValueError, match="same number of features"):
+        selector.get_feature_names_out(["a", "b"])
+
+
+def test_named_fit_still_rejects_mismatched_input_features():
+    X, y = _regression_frame()
+    selector = sift.MRMRSelector(k=2, verbose=False).fit(X, y)
+    with pytest.raises(ValueError, match="input_features is not equal to feature_names_in_"):
+        selector.get_feature_names_out(list(reversed(X.columns)))
+
+
+def test_compare_scores_pipeline_that_drops_dataframe_columns():
+    X, y = _regression_frame()
+
+    def pipeline():
+        return make_pipeline(StandardScaler(), sift.CEFSPlusSelector(k=2, verbose=False))
+
+    def score(data):
+        result = sift.compare({"s": pipeline}, data, y, estimator=Ridge(), cv=KFold(3))
+        return result.scores["score"].to_numpy()
+
+    np.testing.assert_allclose(score(X), score(X.to_numpy()))
 
 
 def test_one_shot_conditioning_iterable_is_refused_at_fit():
