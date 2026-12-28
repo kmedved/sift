@@ -213,6 +213,50 @@ def test_with_prefilter():
 
 @pytest.mark.catboost
 @requires_catboost
+@pytest.mark.parametrize("method", ["cefsplus", "mrmr"])
+def test_prefilter_declared_integer_category_matches_string(method):
+    rng = np.random.default_rng(123)
+    codes = rng.integers(0, 6, 1000)
+    y = 2 * (codes % 2) - 1 + rng.normal(scale=0.05, size=len(codes))
+    X = pd.DataFrame(
+        {
+            "id": codes,
+            "proxy": y + rng.normal(scale=1.5, size=len(codes)),
+            "junk": rng.normal(size=len(codes)),
+        }
+    )
+    kwargs = dict(
+        k=1,
+        prefilter_k=1,
+        prefilter_method=method,
+        algorithm="forward",
+        n_splits=3,
+        n_estimators=50,
+        max_depth=4,
+        random_state=0,
+    )
+    declared = catboost_select(X, y, cat_features=["id"], **kwargs)
+    detected = catboost_select(X.astype({"id": str}), y, **kwargs)
+
+    assert declared.prefilter_features == detected.prefilter_features == ["proxy", "id"]
+    assert declared.selected_features == detected.selected_features == ["id"]
+    assert declared.scores_by_k == pytest.approx(detected.scores_by_k)
+
+
+@pytest.mark.parametrize("method", ["cefsplus", "mrmr"])
+def test_prefilter_excludes_declared_positions_from_numeric_budget(method):
+    values = np.arange(60)
+    X = pd.DataFrame(
+        {"numeric": values % 7, "text": values, "detected": "a", "id": values % 6}
+    )
+    selected = cb._prefilter_features(
+        X, X["text"], k=1, task="regression", method=method, cat_features=[3], text_features=[1]
+    )
+    assert selected == ["numeric", "text", "detected", "id"]
+
+
+@pytest.mark.catboost
+@requires_catboost
 def test_prediction_algorithm():
     np.random.seed(42)
     n, p = (200, 15)
