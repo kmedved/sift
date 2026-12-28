@@ -6,7 +6,14 @@ import logging
 import pathlib
 import re
 
+import numpy as np
+import pandas as pd
 import pytest
+from sklearn.feature_selection import SelectKBest, f_regression
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 import sift
 
@@ -123,3 +130,34 @@ def test_set_verbosity_controls_info_debug_and_none(caplog, _restore_package_ver
 def test_set_verbosity_rejects_unknown_levels(_restore_package_verbosity):
     with pytest.raises(ValueError, match="'info', 'debug', or None"):
         sift.set_verbosity("warning")
+
+
+def test_compare_selector_pipeline_matches_sklearn_and_preserves_empty_folds():
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(300, 5)), columns=list("abcde"))
+    y = 3 * X["c"] + 0.1 * rng.normal(size=len(X))
+    cv = KFold(3)
+
+    def selector(k=1):
+        return make_pipeline(StandardScaler(), SelectKBest(f_regression, k=k))
+
+    expected = cross_val_score(make_pipeline(selector(), Ridge()), X, y, cv=cv)
+    result = sift.compare({"pipeline": selector}, X, y, estimator=Ridge(), cv=cv)
+    np.testing.assert_allclose(result.scores["score"], expected, atol=1e-10, rtol=0)
+    assert result.summary["n_empty"].item() == 0
+    assert result.selection_frequency.set_index("feature").loc["c", "frequency"] == 1
+
+    with pytest.warns(UserWarning, match="No features were selected"):
+        empty = sift.compare({"empty": lambda: selector(0)}, X, y, cv=cv)
+    assert empty.summary["n_empty"].item() == 3
+    assert (empty.scores["k"] == 0).all()
+
+
+def test_compare_rejects_ambiguous_pipeline_output_names():
+    X = pd.DataFrame(np.random.default_rng(0).normal(size=(30, 2)), columns=["a", "a"])
+
+    def selector():
+        return make_pipeline(StandardScaler(), SelectKBest(f_regression, k=1))
+
+    with pytest.raises(ValueError, match="get_feature_names_out.*ambiguous"):
+        sift.compare({"pipeline": selector}, X, X.iloc[:, 0], cv=3)

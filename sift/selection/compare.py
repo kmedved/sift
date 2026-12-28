@@ -277,7 +277,7 @@ def _coerce_index_array(values) -> np.ndarray | None:
 
 
 def _selected_indices_and_names(
-    selector, feature_names: Sequence[Hashable]
+    selector, feature_names: Sequence[Hashable], *, n_transformed: int | None = None
 ) -> tuple[np.ndarray, list[Hashable]]:
     names_in = _names_in(selector, feature_names)
     if hasattr(selector, "get_support"):
@@ -313,7 +313,33 @@ def _selected_indices_and_names(
     as_index = _coerce_index_array(indices)
     if as_index is not None:
         return as_index, [names_in[int(i)] for i in as_index]
-    return np.empty(0, dtype=np.int64), []
+
+    # Pipelines expose output names without forwarding get_support(). Only
+    # this fallback needs one raw feature per output, since SIFT can encode
+    # one selected feature into multiple columns.
+    try:
+        names_out = np.asarray(selector.get_feature_names_out(), dtype=object)
+    except AttributeError as exc:
+        if not n_transformed:
+            return np.empty(0, dtype=np.int64), []
+        raise ValueError(
+            "compare cannot identify transformed columns without selector "
+            "support or get_feature_names_out()"
+        ) from exc
+    if names_out.ndim != 1 or (
+        n_transformed is not None and len(names_out) != n_transformed
+    ):
+        raise ValueError(
+            "get_feature_names_out() must return one name per transformed column"
+        )
+    # get_indexer_for expands duplicate input labels and marks missing ones with -1.
+    idx = pd.Index(feature_names).get_indexer_for(names_out)
+    if len(idx) != len(names_out) or (idx < 0).any() or len(set(idx)) != len(idx):
+        raise ValueError(
+            "compare cannot map get_feature_names_out() to raw features "
+            "because the names are missing or ambiguous"
+        )
+    return idx, [feature_names[i] for i in idx]
 
 
 def _map_names(values, names_in: Sequence[Hashable]) -> list[Hashable]:
@@ -414,8 +440,12 @@ def _block_metadata(selector, indices: np.ndarray, feature_names: Sequence[Hasha
     return metadata
 
 
-def _selection_report(selector, feature_names: Sequence[Hashable]) -> dict[str, Any]:
-    indices, names = _selected_indices_and_names(selector, feature_names)
+def _selection_report(
+    selector, feature_names: Sequence[Hashable], *, n_transformed: int | None = None
+) -> dict[str, Any]:
+    indices, names = _selected_indices_and_names(
+        selector, feature_names, n_transformed=n_transformed
+    )
     metadata = _block_metadata(selector, indices, feature_names)
     n_raw = len(names)
     n_blocks = int(metadata["n_blocks_selected"]) if "n_blocks_selected" in metadata else n_raw
@@ -1334,10 +1364,11 @@ def _compare_cv(
                 selector, sample_weight=w_tr, groups=g_tr, time=t_tr
             )
             X_tr_sel = _fit_transform_selected(selector, X_tr, y_tr, fit_kwargs)
-            report = _selection_report(selector, names)
+            n_transformed = X_tr_sel.shape[1]
+            report = _selection_report(selector, names, n_transformed=n_transformed)
             k_units.add(report["k_unit"])
             selected_by[sel_name].append(list(report["features"]))
-            if report["empty"] or int(np.asarray(X_tr_sel).shape[1]) == 0:
+            if report["empty"] or n_transformed == 0:
                 score, n_encoded, est_desc = _score_empty(
                     y_tr=y_tr,
                     y_va=y_va,
