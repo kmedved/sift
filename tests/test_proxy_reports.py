@@ -52,6 +52,29 @@ def test_r_min_boundary_matches_float32_storage_precision():
     assert len(view.proxy_clusters(0.9)) == 2
 
 
+def test_proxy_threshold_preserves_edge_and_cluster_order():
+    block = pd.DataFrame(
+        {3: [1.0, 0.75, -0.75, 0.1, np.nan], 0: [-0.75, 0.1, 1.0, 0.2, 0.0]},
+        index=[3, 2, 0, 1, 4],
+    )
+    kwargs = dict(selected_indices=[3, 0], raw_features=None, r_min=0.75)
+    report = proxy_module.redundancy_report_frame(block, include_selected=True, **kwargs)
+    expected = pd.DataFrame(
+        {
+            "selected_feature": [3, 3, 3, 0],
+            "selected_index": [3, 3, 3, 0],
+            "feature": [0, 2, 4, 3],
+            "candidate_index": [0, 2, 4, 3],
+            "correlation": [-0.75, 0.75, np.nan, -0.75],
+        }
+    )
+    pd.testing.assert_frame_equal(report, expected, check_exact=True)
+    clusters = proxy_module.proxy_cluster_frame(block, **kwargs)
+    assert clusters["selected_index"].tolist() == [3, 0, 2, 4]
+    assert clusters["cluster_id"].tolist() == [0, 0, 0, 0]
+    assert proxy_module.redundancy_report_frame(block.fillna(0) * 0.5, **kwargs).empty
+
+
 class _SelectAll(SelectorMixin, BaseEstimator):
     def fit(self, X, y=None):
         self.n_features_in_ = np.asarray(X).shape[1]
