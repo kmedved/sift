@@ -9,9 +9,11 @@ import re
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn import config_context
+from sklearn.compose import ColumnTransformer
 from sklearn.feature_selection import SelectKBest, f_regression
 from sklearn.linear_model import Ridge
-from sklearn.model_selection import KFold, cross_val_score
+from sklearn.model_selection import GroupKFold, KFold, cross_val_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -151,6 +153,62 @@ def test_compare_selector_pipeline_matches_sklearn_and_preserves_empty_folds():
         empty = sift.compare({"empty": lambda: selector(0)}, X, y, cv=cv)
     assert empty.summary["n_empty"].item() == 3
     assert (empty.scores["k"] == 0).all()
+
+
+@pytest.mark.parametrize("routing", [False, True])
+def test_compare_groups_split_only_for_pipeline_without_group_steps(routing):
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(120, 5)), columns=list("abcde"))
+    y = 3 * X["c"] + 0.1 * rng.normal(size=len(X))
+    groups = rng.integers(0, 12, size=len(X))
+
+    def selector():
+        scale = ColumnTransformer(
+            [("scale", StandardScaler(), list(X.columns))], verbose_feature_names_out=False
+        )
+        return make_pipeline(scale, SelectKBest(f_regression, k=1))
+
+    cv = GroupKFold(3)
+    expected = cross_val_score(
+        make_pipeline(selector(), Ridge()), X, y, cv=list(cv.split(X, y, groups))
+    )
+    with config_context(enable_metadata_routing=routing):
+        result = sift.compare(
+            {"pipeline": selector}, X, y, estimator=Ridge(), cv=cv, groups=groups
+        )
+    np.testing.assert_allclose(result.scores["score"], expected, atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("mode", ["cv", "in_sample_path"])
+def test_compare_forwards_row_metadata_to_accepting_pipeline_steps(mode):
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(60, 4)), columns=list("abcd"))
+    y = 3 * X["c"] + 0.1 * rng.normal(size=len(X))
+    row = np.arange(len(X))
+    seen = []
+
+    class RowContextKBest(SelectKBest):
+        def fit(self, X, y, sample_weight=None, groups=None, time=None):
+            seen.append((sample_weight, groups, time))
+            return super().fit(X, y)
+
+    def selector():
+        # A fixed-k SIFT filter rejects groups/time, so it must not get them.
+        fixed_k = sift.CEFSPlusSelector(k=2, verbose=False)
+        inner = make_pipeline(StandardScaler(), RowContextKBest(f_regression, k=3))
+        return make_pipeline(inner.set_output(transform="pandas"), fixed_k)
+
+    cv = GroupKFold(3)
+    sift.compare(
+        {"pipeline": selector}, X, y, cv=cv, mode=mode,
+        groups=row, time=row + 100, sample_weight=row + 1.0,
+    )
+    expected = [train for train, _ in cv.split(X, groups=row)] if mode == "cv" else [row]
+    assert len(seen) == len(expected)
+    for (weight, groups, time), rows in zip(seen, expected):
+        np.testing.assert_array_equal(groups, rows)
+        np.testing.assert_array_equal(time, rows + 100)
+        np.testing.assert_array_equal(weight, rows + 1.0)
 
 
 def test_compare_rejects_ambiguous_pipeline_output_names():

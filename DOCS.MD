@@ -1087,7 +1087,9 @@ repeat or invent those warnings.
   `k="auto"` uses), an empty selection additionally emits a `UserWarning`
   naming the routed criterion; explicit criteria return `[]` silently. For a
   hard non-empty floor pass an explicit criterion together with `min_k`, for
-  example `AutoKConfig(k_method="chi2_stop", min_k=1)`.
+  example `AutoKConfig(k_method="chi2_stop", min_k=1)`. `forward_stop` is not
+  such a criterion: there `min_k` only makes shorter prefixes ineligible, so it
+  still returns `k=0` when no prefix of at least `min_k` features passes.
 - `k_method="perm_gap"` reruns CEFS+ on structure-aware permuted targets and
   compares the real objective curve to the null envelope. Use `perm_null="auto"`
   by default, or set `"within_group"` / `"circular_shift"` when the null must

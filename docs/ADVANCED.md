@@ -308,6 +308,9 @@ sizing. This router replaces the older no-config CEFS+ split-routing behavior:
 passing `groups` or `time` no longer implies `evaluate/group_cv` or
 `evaluate/time_holdout`. Router branches also use method-specific effective
 floors, so set an explicit method when a hard `min_k` is part of the contract.
+Choose one that treats `min_k` as a floor, such as `chi2_stop`: `forward_stop`
+only refuses prefixes shorter than `min_k` and returns zero features if no
+longer one passes, so use `min_k=0` with it.
 In dense weak-signal domains, EBIC can be best read as a count of detectable
 conditional signal; use `gaussian_cv` with `selection_rule="best"` or an
 explicit prefix-risk curve when the production question is predictive
