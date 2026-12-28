@@ -238,6 +238,7 @@ _DESCRIPTOR_STATUSES = {
 # descriptor chain degrades to the opaque marker instead of a RecursionError.
 # Twelve levels of nested estimators stay well inside this budget.
 _MAX_NESTING = 32
+_MAX_CONTEXT_STRINGS = 4096
 _CAPTURED_AT_VALUES = ("selection", "compare", "export", "unknown")
 #: Private attribute on a result object holding the JSON-safe run record a
 #: selection attached for the manifest (``evaluate_feature_path``,
@@ -991,18 +992,24 @@ def _context_hash(value: Any, *, label: str, n_rows: int | None) -> str:
     digest.update(np.asarray(array.shape, dtype=np.int64).tobytes())
     digest.update(str(array.dtype).encode("utf-8"))
     if array.dtype == object:
+        string_tokens: dict[str, bytes] = {}
         digest.update(b"[")
         for position, item in enumerate(array.reshape(-1)):
             if position:
                 digest.update(b",")
-            digest.update(
-                json.dumps(
+            # Equal str subclasses can carry distinct type tags.
+            plain_string = type(item) is str
+            token = string_tokens.get(item) if plain_string else None
+            if token is None:
+                token = json.dumps(
                     _label_token(item),
                     ensure_ascii=False,
                     separators=(",", ":"),
                     sort_keys=True,
                 ).encode("utf-8")
-            )
+                if plain_string and len(string_tokens) < _MAX_CONTEXT_STRINGS:
+                    string_tokens[item] = token
+            digest.update(token)
         digest.update(b"]")
     else:
         digest.update(np.ascontiguousarray(array).tobytes())
