@@ -29,6 +29,7 @@ from sift._selector_compat import (
     validate_output_order,
 )
 from sift._preprocess import (
+    BalancedBinaryWeights,
     LeaveOneOutLogitEncoder,
     OneHotBlockEncoder,
     TargetCVEncoder,
@@ -691,12 +692,18 @@ class _BaseSelector(SelectorMixin, BaseEstimator):
                 )
             elif isinstance(encoder, TargetCVEncoder):
                 target_cv_weight = None
-                if sample_weight is not None or getattr(self, "class_weight", None) is not None:
+                class_weight = getattr(self, "class_weight", None)
+                if sample_weight is not None or class_weight is not None:
                     target_cv_weight = self._categorical_sample_weight(y, sample_weight)
                 X_encoded = encoder.fit_transform(
                     X,
                     y_enc,
                     sample_weight=target_cv_weight,
+                    balance=(
+                        BalancedBinaryWeights(sample_weight)
+                        if class_weight == "balanced"
+                        else None
+                    ),
                     groups=groups,
                     time=time,
                 )

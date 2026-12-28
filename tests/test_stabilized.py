@@ -372,6 +372,20 @@ class RowRecorder(SelectorMixin, BaseEstimator):
         return self.support_
 
 
+def test_group_resampling_keeps_players_out_of_target_encoding_folds():
+    rng = np.random.default_rng(42)
+    players = np.repeat(np.arange(80), 15)
+    effect = rng.normal(size=80)
+    x = rng.normal(size=players.size)
+    y = effect[players] + 0.30 * x + 0.20 * rng.normal(size=players.size)
+    X = pd.DataFrame({"player_id": players.astype(str), "x": x})
+    fitted = Stabilized(
+        CEFSPlusSelector(k=1, cat_encoding="target_cv", subsample=None),
+        resample="groups", n_resamples=20, random_state=0, verbose=False,
+    ).fit(X, y, groups=players)
+    np.testing.assert_array_equal(fitted.selection_frequencies_, [0.0, 1.0])
+
+
 def test_group_resampling_draws_whole_groups_and_keeps_both_classes():
     groups = np.repeat(np.arange(12), [2, 9, 4, 6, 3, 8, 5, 7, 1, 6, 4, 5])
     n = groups.size

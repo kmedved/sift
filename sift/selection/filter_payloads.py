@@ -11,6 +11,7 @@ import pandas as pd
 
 from sift._logging import logger
 from sift._preprocess import (
+    BalancedBinaryWeights,
     CatEncoding,
     RelevanceMethod,
     Task,
@@ -459,7 +460,9 @@ def make_auto_gaussian(
             getattr(ctx.request, "encoding_weight_explicit", False)
             and is_unsupervised_cat_encoding(_kw(ctx, "cat_encoding"))
         )
-        if encoding_weight_explicit:
+        if ctx.request.target_balance is not None:
+            encoding_eval_weight = ctx.request.target_balance.take(cache.row_idx)
+        elif encoding_weight_explicit:
             encoding_orig_weight = ctx.request.encoding_sample_weight
             if encoding_orig_weight is None:
                 encoding_eval_weight = None
@@ -1262,6 +1265,7 @@ def _cache_for_gaussian(
         encoding,
         allow_full_data_target_encoding=_kw(ctx, "allow_full_data_target_encoding"),
         sample_weight=_unsupervised_encoding_weight(ctx, ctx.request.sample_weight),
+        target_balance=ctx.request.target_balance,
         task=ctx.request.task,
         groups=ctx.groups,
         time=ctx.time,
@@ -1395,6 +1399,7 @@ def _encode_categoricals_for_selector(
     cat_features: Optional[list[str]], cat_encoding: CatEncoding, *,
     allow_full_data_target_encoding: bool,
     sample_weight=None,
+    target_balance: BalancedBinaryWeights | None = None,
     task: Task = "regression",
     groups=None,
     time=None,
@@ -1454,6 +1459,7 @@ def _encode_categoricals_for_selector(
             X,
             y,
             sample_weight=sample_weight,
+            balance=target_balance,
             groups=groups,
             time=time,
         )

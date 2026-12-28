@@ -11,6 +11,7 @@ import pandas as pd
 from sift._logging import logger
 from sift._progress import ProgressCallback
 from sift._preprocess import (
+    BalancedBinaryWeights,
     TargetCVEncoder,
     encode_categoricals,
     ensure_weights,
@@ -63,6 +64,7 @@ class BinaryProblem:
     weights: np.ndarray
     weighted: bool
     encoding_sample_weight: np.ndarray | None = None
+    target_balance: BalancedBinaryWeights | None = None
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,9 @@ def prepare_binary_problem(
             if sample_weight is None
             else np.asarray(sample_weight, dtype=np.float64).reshape(-1)
         ),
+        target_balance=(
+            BalancedBinaryWeights(sample_weight) if class_weight == "balanced" else None
+        ),
     )
 
 
@@ -277,6 +282,7 @@ def build_binary_logloss_path(
         loo_clip_min=options.loo_clip_min,
         loo_clip_max=options.loo_clip_max,
         sample_weight=encoding_weight,
+        target_balance=problem.target_balance,
         groups=problem.groups,
         time=problem.time,
         target_cv_n_splits=target_cv_n_splits,
@@ -482,6 +488,8 @@ def resolve_binary_weights(
     sample_weight: np.ndarray | None,
     class_weight,
 ) -> tuple[np.ndarray, bool]:
+    if isinstance(class_weight, str) and class_weight == "balanced":
+        return BalancedBinaryWeights(sample_weight).resolve(y01), True
     n = len(y01)
     w = ensure_weights(sample_weight, n, normalize=False)
     weighted = sample_weight is not None
@@ -490,17 +498,7 @@ def resolve_binary_weights(
 
     weighted = True
     multipliers = np.ones(n, dtype=np.float64)
-    if isinstance(class_weight, str):
-        if class_weight != "balanced":
-            raise ValueError("class_weight must be None, 'balanced', or a dict")
-        total = float(np.sum(w))
-        for cls in (0.0, 1.0):
-            mask = y01 == cls
-            cls_total = float(np.sum(w[mask]))
-            if cls_total <= 0.0:
-                raise ValueError("Each binary class must have positive effective weight")
-            multipliers[mask] = total / (2.0 * cls_total)
-    elif isinstance(class_weight, dict):
+    if isinstance(class_weight, dict):
         for code in (0.0, 1.0):
             mask = y01 == code
             raw_key = pd.unique(raw_y[mask])[0]
@@ -553,6 +551,7 @@ def encode_categoricals_for_binary_selector(
     loo_clip_min: float,
     loo_clip_max: float,
     sample_weight: np.ndarray | None,
+    target_balance: BalancedBinaryWeights | None = None,
     groups: np.ndarray | None = None,
     time: np.ndarray | None = None,
     target_cv_n_splits: int = 5,
@@ -621,6 +620,7 @@ def encode_categoricals_for_binary_selector(
             X,
             y01,
             sample_weight=sample_weight,
+            balance=target_balance,
             groups=groups,
             time=time,
         )
