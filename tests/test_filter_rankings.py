@@ -43,7 +43,13 @@ from sift.selection.loops import (
     _mrmr_loop_serial_conditioned,
     _standardize_columns_weighted,
 )
-from sift.selection.panel import build_candidate_panel, local_corr_panel
+from sift.selection import auto_k_xfit, panel as panel_module
+from sift.selection.panel import (
+    DistinctFirst,
+    build_candidate_panel,
+    local_corr_panel,
+    resolve_cefsplus_screen,
+)
 
 
 @dataclass(frozen=True)
@@ -248,6 +254,168 @@ def test_corr_prune_refills_the_panel_past_collinear_families(compute_Rxx):
 
     selected = select_cached(cache, y, k=6, top_m=top_m, corr_prune=0.9)
     assert sorted(int(name[1:]) // windows for name in selected) == list(range(6))
+
+
+def _distinct_first_reference(R, r, width, pool, protect=()):
+    kept, distinct, copies = [int(i) for i in protect], [], []
+    for col in pool[np.argsort(-np.abs(r[pool]), kind="stable")]:
+        if np.any(np.abs(R[col, kept]) >= 0.98):
+            copies.append(int(col))
+        else:
+            distinct.append(int(col))
+            kept.append(int(col))
+    return np.asarray((distinct + copies)[:width], dtype=np.int64)
+
+
+def _near_copy_data(n=500, families=12, windows=6, seed=5):
+    """Families 0-5 carry signal; the low-noise ones are near-copies."""
+    rng = np.random.default_rng(seed)
+    p = families * windows
+    base = rng.normal(size=(n, families))
+    spread = np.repeat(np.linspace(0.03, 0.4, families), windows)
+    values = np.repeat(base, windows, axis=1) + spread * rng.normal(size=(n, p))
+    values[:, 9] = values[:, 7]  # an exact tie in relevance
+    X = pd.DataFrame(values, columns=[f"f{j}" for j in range(p)])
+    y = base[:, :6] @ np.linspace(1.0, 0.3, 6) + 0.5 * rng.normal(size=n)
+    return X, y, rng.lognormal(sigma=0.5, size=n)
+
+
+@pytest.mark.parametrize("width", [20, 60])  # fewer and more slots than distinct columns
+@pytest.mark.parametrize("compute_Rxx", [True, False])
+def test_automatic_screen_takes_distinct_columns_then_best_near_copies(
+    monkeypatch, compute_Rxx, width
+):
+    monkeypatch.setattr(panel_module, "_AUTO_SCREEN_CHUNK", 7)
+    X, y, w = _near_copy_data()
+    p = X.shape[1]
+    cache = build_cache(X, sample_weight=w, subsample=None, compute_Rxx=compute_Rxx)
+    full = build_candidate_panel(cache, y, 6, top_m=p)
+    screen = DistinctFirst(min_units=6)
+    n_distinct = _sequential_prune(full.R, full.r, 0.98, p, np.arange(p)).size
+    assert 20 < n_distinct < 60
+
+    include = np.array([1])
+    for protect, pool in ((None, np.arange(p)), (include, np.delete(np.arange(p), include))):
+        panel = build_candidate_panel(
+            cache,
+            y,
+            6,
+            top_m=width,
+            corr_prune=screen,
+            protect_valid=protect,
+            pool_valid=None if protect is None else pool,
+        )
+        forced = [] if protect is None else protect.tolist()
+        expected = _distinct_first_reference(full.R, full.r, width, pool, forced)
+        np.testing.assert_array_equal(panel.cand, np.concatenate([forced, expected]))
+        np.testing.assert_allclose(panel.R, full.R[np.ix_(panel.cand, panel.cand)], atol=1e-6)
+
+    zy = weighted_rank_gauss_1d(y, cache.sample_weight)
+    local_full = local_corr_panel(cache.Z, zy, w, top_m=p, corr_prune=None, method="cefsplus")
+    local = local_corr_panel(cache.Z, zy, w, top_m=width, corr_prune=screen, method="cefsplus")
+    np.testing.assert_array_equal(
+        local.cand, _distinct_first_reference(local_full.R, local_full.r, width, np.arange(p))
+    )
+
+
+def test_automatic_screen_keeps_blocks_whole_and_at_least_k_of_them():
+    X, y, _ = _near_copy_data()
+    cache = build_cache(X, subsample=None)
+    blocks = [np.arange(start, start + 3) for start in range(0, X.shape[1], 3)]
+    for min_units, n_blocks in ((2, 4), (6, 6)):
+        panel = build_candidate_panel(
+            cache,
+            y,
+            min_units,
+            top_m=10,
+            corr_prune=DistinctFirst(min_units=min_units),
+            block_members=blocks,
+        )
+        assert panel.cand.size == 3 * n_blocks
+        assert np.unique(panel.cand // 3, return_counts=True)[1].tolist() == [3] * n_blocks
+
+
+def test_float_corr_prune_with_blocks_keeps_the_block_budget():
+    X, y, _ = _near_copy_data()
+    blocks = {"pair": ["f0", "f1"]}
+    for kwargs, width in (({}, 2000), ({"corr_prune": 0.9}, 250)):
+        result = select_cefsplus(X, y, k=3, feature_blocks=blocks, return_result=True, **kwargs)
+        assert result.selector_metadata["top_m"] == width
+
+
+def test_cefsplus_screen_defaults_and_overrides():
+    auto = DistinctFirst(min_units=40)
+    assert resolve_cefsplus_screen(None, None, 40) == (2000, auto)
+    assert resolve_cefsplus_screen(None, "auto", 40) == (2000, auto)
+    assert resolve_cefsplus_screen(None, None, 2500) == (2500, DistinctFirst(min_units=2500))
+    assert resolve_cefsplus_screen(None, 0.9, 40) == (2000, 0.9)
+    assert resolve_cefsplus_screen(300, None, 40) == (300, None)
+    assert resolve_cefsplus_screen(300, 0.9, 40) == (300, 0.9)
+    assert resolve_cefsplus_screen(10, None, 40) == (40, None)
+
+
+def test_cefsplus_considers_every_column_up_to_2000():
+    # 300 near-copies of one signal fill the old 250-column cut.
+    rng = np.random.default_rng(8)
+    n = 400
+    base = rng.normal(size=(n, 2))
+    X = pd.DataFrame(
+        np.column_stack([base[:, [0]] + 0.05 * rng.normal(size=(n, 300)), base[:, 1]]),
+        columns=[f"copy{j}" for j in range(300)] + ["weak"],
+    )
+    y = base[:, 0] + 0.5 * base[:, 1] + 0.1 * rng.normal(size=n)
+
+    default = select_cefsplus(X, y, k=5, return_result=True)
+    assert "weak" in default.selected_features
+    assert default.selector_metadata["top_m"] == 2000
+    assert default.selected_features == select_cefsplus(X, y, k=5, top_m=X.shape[1])
+    assert "weak" not in select_cefsplus(X, y, k=5, top_m=250)
+    pruned = select_cefsplus(X, y, k=5, corr_prune=0.9)
+    assert len(pruned) == 2 and "weak" in pruned
+
+    # Other selectors, and select_cached, keep max(5 * k, 250).
+    for selector in (select_mrmr, select_jmi, select_jmim):
+        for estimator in ("gaussian", "r2" if selector is not select_mrmr else "classic"):
+            kwargs = {"task": "regression", "estimator": estimator, "return_result": True}
+            result = selector(X, y, k=5, **kwargs)
+            assert result.selector_metadata["top_m"] == 250
+            assert "weak" not in result.selected_features
+    assert "weak" not in select_cached(build_cache(X), y, k=5)
+
+
+def test_cefsplus_above_2000_columns_prefers_distinct_columns():
+    # 2,100 near-copies of one signal outrank the weak one.
+    rng = np.random.default_rng(9)
+    n = 300
+    base = rng.normal(size=(n, 2))
+    copies = base[:, [0]] + 0.05 * rng.normal(size=(n, 2100))
+    X = np.column_stack([copies, base[:, 1]])
+    y = base[:, 0] + 0.5 * base[:, 1] + 0.1 * rng.normal(size=n)
+    cache = build_cache(X, subsample=None)
+
+    assert "x2100" in select_cefsplus(X, y, k=5, cache=cache)
+    assert "x2100" not in select_cefsplus(X, y, k=5, cache=cache, top_m=2000)
+    # Stored proxies come from the same 2,000-column panel.
+    result = select_cefsplus(X, y, k=5, cache=cache, return_result=True, store_proxies=True)
+    proxies = sift.as_result(result).proxies_at(result.selected_indices[0], r_min=0.0)
+    assert len(proxies) == 2000 - len(result.selected_features)
+
+
+def test_cefsplus_auto_k_folds_use_the_automatic_screen(monkeypatch):
+    monkeypatch.setattr(panel_module, "AUTO_SCREEN_WIDTH", 20)
+    calls = []
+    original = auto_k_xfit.local_corr_panel
+
+    def spy(*args, **kwargs):
+        panel = original(*args, **kwargs)
+        calls.append((kwargs["corr_prune"], panel.cand.size))
+        return panel
+
+    monkeypatch.setattr(auto_k_xfit, "local_corr_panel", spy)
+    X, y, _ = _near_copy_data()
+    config = sift.AutoKConfig(k_method="gaussian_cv", strategy="kfold", max_k=8, xfit_folds=3)
+    select_cefsplus(X, y, k="auto", auto_k_config=config)
+    assert calls == [(DistinctFirst(min_units=8), 20)] * 3
 
 
 def _weighted_rank_gauss_1d_reference(x: np.ndarray, w: np.ndarray) -> np.ndarray:

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Changed defaults
+
+- **`select_cefsplus` considers more columns by default.** With `top_m` unset it
+  used to keep only the `max(5 * k, 250)` columns most correlated with the
+  target, so near-copies of a few strong signals could crowd out the rest. Now:
+
+  - Up to 2,000 candidate columns, all of them compete.
+  - Above 2,000, it keeps 2,000: distinct columns first, in relevance order,
+    then the best-ranked near-copies (absolute correlation of at least 0.98
+    with a kept column) if slots remain.
+
+  **Default selections can change on any table wider than the old cutoff**: 250
+  columns for `k` up to 50, 375 for the default `k=75`, and 500 for `k="auto"`
+  with the default `max_k=100`. On synthetic tables of 2,000–10,000 collinear
+  columns, `k=40` recovered 30 of 30 signal groups, up from 4–15. The wider
+  screen added about 0.1 s at 2,000 columns and 0.5–0.8 s at 10,000 (5,000
+  rows). Auto-k methods that rebuild the panel for each fold, bootstrap or
+  permutation repeat that cost.
+
+  Pass `top_m=max(5 * k, 250)` (`max_k` instead of `k` for auto-k) for the
+  previous screening. Explicit `top_m` values work as before. A float
+  `corr_prune` without `top_m` still drops near-copies, now from a panel of up
+  to 2,000 columns. `CEFSPlusSelector`, `select_cefsplus_binary(loss="brier")`
+  and CatBoost's CEFS+ prefilter for regression follow the new default.
+  `select_cached`, mRMR, JMI, JMIM and binary log-loss CEFS+ keep theirs.
+  (#170)
+
 ### Correctness and leakage fixes
 
 These can change results for the calls they name.

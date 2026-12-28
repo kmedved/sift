@@ -19,7 +19,26 @@ from sift.selection.objective import objective_from_corr_path
 
 
 GaussianMethod = Literal["cefsplus", "jmi", "jmim", "mrmr_quot", "mrmr_diff"]
-CorrPrune = float | None | Literal["auto"]
+#: Automatic ``select_cefsplus`` screen: every candidate column up to this many.
+AUTO_SCREEN_WIDTH = 2000
+#: Above that width, a column this correlated with a kept one is a near-copy.
+AUTO_SCREEN_NEAR_COPY = 0.98
+_AUTO_SCREEN_CHUNK = 512
+
+
+@dataclass(frozen=True)
+class DistinctFirst:
+    """Internal ``corr_prune`` value: near-copies are kept last, not dropped.
+
+    With it, a panel's ``top_m`` counts candidate columns even when
+    ``feature_blocks`` keeps whole blocks together, and at least ``min_units``
+    columns or blocks are kept.
+    """
+
+    min_units: int
+
+
+CorrPrune = float | None | Literal["auto"] | DistinctFirst
 
 
 @dataclass(frozen=True)
@@ -43,9 +62,7 @@ class CandidatePanel:
 
 def resolve_corr_prune(method: GaussianMethod, corr_prune: CorrPrune) -> float | None:
     """Resolve the public corr_prune option for a cache-backed method."""
-    if corr_prune == "auto":
-        return None
-    if corr_prune is None:
+    if corr_prune is None or corr_prune == "auto" or isinstance(corr_prune, DistinctFirst):
         return None
     if isinstance(corr_prune, (bool, np.bool_)):
         raise ValueError("corr_prune must be 'auto', None, or a finite float in (0, 1]")
@@ -53,6 +70,23 @@ def resolve_corr_prune(method: GaussianMethod, corr_prune: CorrPrune) -> float |
     if not np.isfinite(threshold) or threshold <= 0.0 or threshold > 1.0:
         raise ValueError("corr_prune must be 'auto', None, or a finite float in (0, 1]")
     return threshold
+
+
+def resolve_cefsplus_screen(
+    top_m: int | None, corr_prune: CorrPrune, k: int
+) -> tuple[int, CorrPrune]:
+    """Resolve the ``select_cefsplus`` screen for a path of up to ``k`` features.
+
+    An explicit ``top_m`` or ``corr_prune`` keeps its documented meaning. With
+    neither, the panel holds up to ``AUTO_SCREEN_WIDTH`` columns, distinct ones
+    first.
+    """
+    k = int(k)
+    if top_m is not None:
+        return max(int(top_m), k), corr_prune
+    if corr_prune is None or corr_prune == "auto":
+        corr_prune = DistinctFirst(min_units=k)
+    return max(AUTO_SCREEN_WIDTH, k), corr_prune
 
 
 def effective_sample_sizes(w: np.ndarray) -> tuple[float, float]:
@@ -275,6 +309,88 @@ def _block_candidate_order(
     return np.asarray(cols, dtype=np.int64)
 
 
+def _distinct_first(
+    cand: np.ndarray,
+    r: np.ndarray,
+    w: np.ndarray,
+    *,
+    width: int,
+    min_units: int,
+    R_all: np.ndarray | None,
+    columns: Callable[[np.ndarray], np.ndarray],
+    protect: np.ndarray | None = None,
+    block_members: list[np.ndarray] | None = None,
+) -> np.ndarray:
+    """Cut ``cand`` to ``width`` columns, taking near-copies last.
+
+    Candidates are walked in descending ``|r|`` (ties by position). One whose
+    absolute correlation with a ``protect`` column or an earlier distinct
+    candidate reaches ``AUTO_SCREEN_NEAR_COPY`` is set aside. The result is the
+    distinct candidates followed, while there is room, by the best-ranked ones
+    set aside.
+
+    With ``block_members``, ``cand`` must already list whole blocks in rank
+    order. A block is set aside when any member is a near-copy, and blocks are
+    added whole until ``width`` columns and ``min_units`` blocks are kept.
+
+    Correlations are formed ``_AUTO_SCREEN_CHUNK`` candidates at a time
+    against the kept columns, never for the whole pool at once.
+    """
+    if block_members is None:
+        cand = cand[np.argsort(-np.abs(r[cand]), kind="stable")]
+        starts = np.arange(cand.size, dtype=np.int64)
+    else:
+        block_of = np.empty(len(r), dtype=np.int64)
+        for block, members in enumerate(block_members):
+            block_of[np.asarray(members, dtype=np.int64)] = block
+        starts = np.flatnonzero(np.diff(block_of[cand], prepend=-1))
+    sizes = np.diff(starts, append=cand.size)
+    distinct = np.zeros(starts.size, dtype=bool)
+    w_unit = w[:, None] / float(w.sum())
+
+    def near_copies(cols, Zw, kept_cols, Z_kept) -> np.ndarray:
+        if R_all is not None:
+            corr = np.asarray(R_all[np.ix_(cols, kept_cols)], dtype=np.float64)
+        else:
+            # Same stale floating-point-flag guard as weighted_correlation_matrix_blas.
+            with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                corr = Zw.T @ Z_kept
+        return np.abs(corr) >= AUTO_SCREEN_NEAR_COPY
+
+    kept: list[tuple[np.ndarray, np.ndarray | None]] = []
+    if protect is not None and protect.size:
+        kept.append((protect, None if R_all is not None else columns(protect)))
+    n_cols = 0
+    chunk_edges = np.flatnonzero(np.diff(starts // _AUTO_SCREEN_CHUNK)) + 1
+    for units in np.split(np.arange(starts.size), chunk_edges):
+        if n_cols >= width and np.count_nonzero(distinct) >= min_units:
+            break
+        first = starts[units[0]]
+        cols = cand[first : starts[units[-1]] + sizes[units[-1]]]
+        at = starts[units] - first
+        Z_chunk = None if R_all is not None else columns(cols)
+        Zw = None if R_all is not None else Z_chunk * w_unit
+        near = np.zeros(cols.size, dtype=bool)
+        for kept_cols, Z_kept in kept:
+            near |= near_copies(cols, Zw, kept_cols, Z_kept).any(axis=1)
+        skip = np.logical_or.reduceat(near, at)
+        within = np.logical_or.reduceat(near_copies(cols, Zw, cols, Z_chunk), at, axis=0)
+        for i, unit in enumerate(units):
+            if not skip[i]:
+                distinct[unit] = True
+                skip |= np.logical_or.reduceat(within[i], at)
+        new = np.repeat(distinct[units], sizes[units])
+        if new.any():
+            kept.append((cols[new], None if R_all is not None else Z_chunk[:, new]))
+            n_cols += int(np.count_nonzero(new))
+
+    order = np.concatenate([np.flatnonzero(distinct), np.flatnonzero(~distinct)])
+    n_units = max(int(np.searchsorted(np.cumsum(sizes[order]), width)) + 1, int(min_units))
+    return np.concatenate(
+        [cand[starts[unit] : starts[unit] + sizes[unit]] for unit in order[:n_units]]
+    )
+
+
 def _panel_from_corr(
     R_all: np.ndarray | None,
     Z: np.ndarray,
@@ -304,16 +420,32 @@ def _panel_from_corr(
     use_block_screen = block_members is not None and any(
         len(np.asarray(members)) > 1 for members in block_members
     )
+    distinct_first = isinstance(corr_prune, DistinctFirst)
+    screen_m = p_valid if distinct_first else top_m
     if use_block_screen:
         cand = _block_candidate_order(
             r,
             block_members,
-            top_m=top_m,
+            top_m=screen_m,
             pool=pool,
             protect=protect_arr,
         )
     else:
-        cand = _candidate_order(r, top_m=top_m, pool=pool)
+        cand = _candidate_order(r, top_m=screen_m, pool=pool)
+    if distinct_first and cand.size > top_m:
+        cand = _distinct_first(
+            cand,
+            r,
+            np.asarray(w, dtype=np.float64).ravel(),
+            width=top_m,
+            min_units=corr_prune.min_units,
+            R_all=None if R_all is None else np.asarray(R_all),
+            columns=lambda cols: np.ascontiguousarray(
+                np.take(np.asarray(Z), cols, axis=1), dtype=np.float64
+            ),
+            protect=protect_arr,
+            block_members=block_members if use_block_screen else None,
+        )
 
     if cand.size == 0:
         R_cand = np.empty((0, 0), dtype=np.float64)
@@ -537,7 +669,8 @@ def build_candidate_panel(
     if top_m is None:
         top_m = max(5 * int(k), 250)
     top_m_eff = max(int(top_m), int(k))
-    n_units = len(block_members) if block_members is not None else p_valid
+    count_blocks = block_members is not None and not isinstance(corr_prune, DistinctFirst)
+    n_units = len(block_members) if count_blocks else p_valid
     top_m_eff = min(top_m_eff, n_units)
     names_all = list(cache.feature_names) if cache.feature_names is not None else None
 
@@ -652,7 +785,20 @@ def local_corr_panel(
                 block_members=block_members,
                 protect=protect,
             )
-        cand = _candidate_order(r, top_m=top_m)
+        distinct_first = isinstance(corr_prune, DistinctFirst)
+        cand = _candidate_order(r, top_m=len(r) if distinct_first else top_m)
+        if distinct_first and cand.size > top_m:
+            cand = _distinct_first(
+                cand,
+                r,
+                w_arr,
+                width=top_m,
+                min_units=corr_prune.min_units,
+                R_all=None,
+                columns=lambda cols: globals()["local_standardize"](
+                    Z_arr, w_arr, columns=cols
+                ),
+            )
         if cand.size:
             Z_cand = globals()["local_standardize"](Z_arr, w_arr, columns=cand)
             R_cand = weighted_correlation_matrix(Z_cand, w_arr, backend="blas")
