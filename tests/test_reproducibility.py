@@ -39,8 +39,8 @@ from sift import (
     select_fdr,
 )
 from sift import catboost as cb
-from sift.selection.reproducibility import _data_hash, _seed_block
-from sift.selection.view import _columns_hash
+from sift.selection.reproducibility import _data_hash, _seed_block, row_context_digest
+from sift.selection.view import _columns_hash, _label_token
 
 
 def _regression_data(n: int = 240):
@@ -48,6 +48,30 @@ def _regression_data(n: int = 240):
     X = pd.DataFrame(rng.normal(size=(n, 6)), columns=[f"f{i}" for i in range(6)])
     y = X["f0"] + 0.5 * X["f1"] + rng.normal(scale=0.5, size=n)
     return (X, y)
+
+
+def test_row_context_digest_matches_uncached_tokens_across_string_cache_limit():
+    class Tagged(str):
+        pass
+
+    values = np.array(
+        ["", "東京", "東京", Tagged("東京"), b"1", "1", 1, None, np.nan]
+        + [str(i) for i in range(5000)]
+        + ["4999", "東京", ""],
+        dtype=object,
+    )
+    expected = hashlib.sha256(b"time:" + np.asarray(values.shape, dtype=np.int64).tobytes())
+    expected.update(b"object")
+    expected.update(json.dumps(
+        [_label_token(item) for item in values],
+        ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8"))
+    assert row_context_digest(values, label="time", n_rows=len(values)) == expected.hexdigest()
+
+    values[-1] = object()
+    assert row_context_digest(values, label="time", n_rows=len(values)) == {
+        "status": "opaque", "reason": "no_deterministic_token",
+    }
 
 
 def test_compare_accepts_a_period_time_axis_and_digests_it():
