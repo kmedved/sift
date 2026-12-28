@@ -908,6 +908,33 @@ def test_auto_k_auto_router_branches_are_reachable():
     )
 
 
+def test_auto_k_weight_skew_uses_cluster_ebic_only_when_requested():
+    rng = np.random.default_rng(0)
+    groups = np.repeat(np.arange(100), 10)
+    entities = rng.normal(size=(100, 20))
+    X = pd.DataFrame(entities[groups], columns=[f"f{i}" for i in range(20)])
+    y = (entities[:, 0] + 0.05 * rng.normal(size=100))[groups]
+
+    def run(**options):
+        return select_cefsplus(
+            X, y, k="auto", groups=groups, sample_weight=np.tile([1.0, 9.0], 500),
+            auto_k_config=AutoKConfig(k_method="auto", **options),
+            return_result=True, verbose=False,
+        )
+
+    clustered = run(n_eff_mode="cluster")
+    route = clustered.diagnostics_["auto_k"]["auto_routing"]
+    assert (route["chosen"], route["objective_penalty"]) == ("penalized_objective", "ebic")
+    assert clustered.selected_features == ["f0"]
+    diag = clustered.diagnostics_["auto_k_diagnostics"]
+    assert diag.loc[diag["k"] == 1, "cluster_deff"].item() > 1
+
+    with pytest.warns(UserWarning, match="selected 0 features"):
+        default = run()
+    assert default.diagnostics_["auto_k"]["auto_routing"]["chosen"] == "perm_gap"
+    assert default.selected_features == []
+
+
 def test_auto_k_router_falls_back_on_degenerate_placeholder_selection(monkeypatch):
 
     class DummyCache:
