@@ -40,6 +40,7 @@ from sift.selection.auto_k import (
     validate_auto_k_config,
 )
 from sift.selection.auto_k_knockoff import select_k_knockoff_path
+from sift.selection.auto_k_nested import NestedAutoKFold, select_k_nested
 from sift.selection.auto_k_options import (
     AutoKObjectiveOptions,
     AutoKPermutationOptions,
@@ -1420,3 +1421,45 @@ def test_cluster_n_eff_mode_rejects_unsupported_inputs():
         select_cefsplus_binary(
             X, (y > 0).astype(int), k="auto", groups=groups, auto_k_config=config, verbose=False
         )
+
+
+@pytest.mark.parametrize("route", ["evaluate", "gaussian_cv", "xfit_objective", "nested"])
+def test_group_cv_accepts_mixed_type_labels_and_rejects_missing(route):
+    X, y, groups = _clustered_null_panel(n_groups=10, size=12, p=6)
+    y = y + X["f0"].to_numpy()
+    nested = route == "nested"
+    config = AutoKConfig(
+        k_method="evaluate" if nested else route,
+        auto_k_mode="nested" if nested else "prefix_only",
+        strategy="group_cv",
+        min_k=1,
+        max_k=4,
+    )
+
+    def fold_path(train, val, _max_k):
+        return NestedAutoKFold(X.to_numpy()[train], X.to_numpy()[val], list(X))
+
+    def run(levels):
+        labels = np.array(levels, dtype=object)[groups]
+        if nested:
+            return select_k_nested(
+                X, y, n_features=6, config=config, build_fold_path=fold_path, groups=labels
+            ).diagnostics["scores"]
+        return select_cefsplus(
+            X, y, k="auto", groups=labels, auto_k_config=config, return_result=True, verbose=False
+        ).diagnostics_["auto_k_diagnostics"]
+
+    pd.testing.assert_frame_equal(
+        run([0, 1, 2, 3, 4, "a", "b", "c", "d", "e"]), run(list(range(10)))
+    )
+    for missing in (None, np.nan):
+        with pytest.raises(ValueError, match="groups without missing values"):
+            run([missing, *"bcdefghij"])
+
+
+@pytest.mark.parametrize("dtype", [int, float, str, object])
+def test_group_split_codes_keep_sorted_label_order(dtype):
+    labels = np.array([10, 9, 2, 10, 1, 9, 30, 2]).astype(dtype)
+    np.testing.assert_array_equal(
+        auto_k_module._group_split_codes(labels), np.unique(labels, return_inverse=True)[1]
+    )

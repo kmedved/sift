@@ -19,6 +19,7 @@ from sift.estimators.copula import (
 )
 from sift.selection.auto_k import (
     AutoKConfig,
+    _group_split_codes,
     choose_k_from_score_curve,
     validate_auto_k_config,
     with_effective_k_bounds,
@@ -98,15 +99,15 @@ def _fold_splits(
     if config.strategy == "group_cv":
         if groups is None:
             raise ValueError(f"{config.k_method} with strategy='group_cv' requires groups")
-        groups_arr = np.asarray(groups).reshape(-1)
-        n_unique = len(np.unique(groups_arr))
+        group_codes = _group_split_codes(groups)
+        n_unique = len(np.unique(group_codes))
         n_splits = min(int(config.xfit_folds), n_unique)
         if n_splits < 2:
             raise ValueError(f"group_cv requires at least 2 groups, got {n_unique}")
         splitter = GroupKFold(n_splits=n_splits)
         return [
             (train.astype(np.int64), val.astype(np.int64))
-            for train, val in splitter.split(np.arange(n_rows), groups=groups_arr)
+            for train, val in splitter.split(np.arange(n_rows), groups=group_codes)
         ]
 
     if config.strategy == "kfold":

@@ -12,6 +12,7 @@ from sklearn.model_selection import GroupKFold
 from sift._preprocess import ensure_weights
 from sift.selection.auto_k import (
     AutoKConfig,
+    _group_split_codes,
     choose_k_from_score_curve,
     validate_auto_k_config,
     with_effective_k_bounds,
@@ -74,12 +75,13 @@ def _build_nested_splits(
         group_arr = np.asarray(groups).reshape(-1)
         if len(group_arr) != n:
             raise ValueError(f"groups has {len(group_arr)} rows but X/y have {n}")
-        n_unique = len(np.unique(group_arr))
+        group_codes = _group_split_codes(group_arr)
+        n_unique = len(np.unique(group_codes))
         n_splits = min(config.n_splits, n_unique)
         if n_splits < 2:
             raise ValueError(f"group_cv requires at least 2 groups, got {n_unique}")
         splitter = GroupKFold(n_splits=n_splits)
-        return list(splitter.split(X, y_arr, group_arr))
+        return list(splitter.split(X, y_arr, group_codes))
 
     raise ValueError(f"Unknown auto_k strategy: {config.strategy}")
 
