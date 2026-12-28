@@ -26,6 +26,7 @@ from sift import (
 )
 from sift.selection.blocks import (
     gaussian_copula_prefix_df,
+    prune_blocks_by_corr,
     require_block_auto_k,
     resolve_feature_blocks,
 )
@@ -502,6 +503,19 @@ def test_knockoff_alias_parity_and_conflict():
         subsample=None,
     )
     assert both.selected_features == via_groups.selected_features
+
+
+def test_block_corr_pruning_preserves_protected_blocks_and_pairwise_nan_semantics():
+    blocks = [[0, 1], [2, 3], [4, 5], [6]]
+    scores = np.array([0.8, 0.1, 0.3, 0.8, 0.0, 0.0, 0.9])
+    R = np.eye(7)
+    R[6, 5] = R[5, 6] = -0.95  # Pruned by the protected block.
+    R[0, 4] = R[4, 0] = np.nan
+    R[1, 5] = R[5, 1] = 0.99  # Same pair as the NaN, so block 0 survives.
+    R[2, 4] = R[4, 2] = np.nan
+    R[3, 1] = R[1, 3] = -0.95  # Block 0 wins the score tie and prunes block 1.
+
+    assert prune_blocks_by_corr(blocks, R, scores, 0.95, protect=[2]) == [2, 0]
 
 
 def test_included_blocks_do_not_consume_discovery_top_m():

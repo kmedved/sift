@@ -537,31 +537,32 @@ def prune_blocks_by_corr(
     protect_set = {int(i) for i in protect}
     discovery = [i for i in range(n_blocks) if i not in protect_set]
     block_scores = np.empty(n_blocks, dtype=np.float64)
+    column_block = np.empty(R.shape[1], dtype=np.int64)
+    kept_cols = np.zeros(R.shape[1], dtype=bool)
+    kept: list[int] = []
     for i, members in enumerate(block_members):
         arr = np.asarray(members, dtype=np.int64)
         block_scores[i] = float(np.max(scores[arr])) if arr.size else -np.inf
-    order = [i for i in discovery]
-    order_scores = block_scores[np.asarray(order, dtype=np.int64)] if order else np.empty(0)
-    ranked = [order[int(i)] for i in np.lexsort((np.asarray(order, dtype=np.int64), -order_scores))]
-    kept: list[int] = list(protect_set)
-    kept_members = [np.asarray(block_members[i], dtype=np.int64) for i in kept]
+        column_block[arr] = i
+        if i in protect_set:
+            kept.append(i)
+            kept_cols[arr] = True
+    ranked = [discovery[i] for i in np.lexsort((discovery, -block_scores[discovery]))]
     for idx in ranked:
         members = np.asarray(block_members[idx], dtype=np.int64)
-        drop = False
-        for other in kept_members:
-            if other.size == 0 or members.size == 0:
+        cross = np.abs(R[np.ix_(members, kept_cols)])
+        if cross.size:
+            peak = float(cross.max())
+            if np.isnan(peak):
+                # A NaN invalidates only its block pair, not other retained blocks.
+                peaks = np.full(n_blocks, -np.inf)
+                np.maximum.at(peaks, column_block[kept_cols], cross.max(axis=0))
+                peak = float(np.nanmax(peaks))
+            if peak >= threshold:
                 continue
-            if float(np.max(np.abs(R[np.ix_(members, other)]))) >= threshold:
-                drop = True
-                break
-        if drop:
-            continue
         kept.append(idx)
-        kept_members.append(members)
-    # Preserve protect-first then discovery-keep order by score.
-    discovery_kept = [i for i in ranked if i in set(kept) and i not in protect_set]
-    protect_order = [i for i in range(n_blocks) if i in protect_set]
-    return protect_order + discovery_kept
+        kept_cols[members] = True
+    return kept
 
 
 def map_blocks_to_valid(
