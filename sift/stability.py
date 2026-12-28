@@ -997,6 +997,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
     def get_feature_names_out(self, input_features=None) -> np.ndarray:
         """Return names of selected columns using sklearn's transformer contract."""
         check_is_fitted(self, ["selected_features_", "selected_feature_names_", "feature_names_in_"])
+        fitted_names = self.feature_names_in_
         if input_features is not None:
             supplied_names = _coerce_feature_names(
                 input_features, argument="input_features"
@@ -1005,14 +1006,16 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 raise ValueError(
                     "input_features must contain one name for each fitted feature"
                 )
-            supplied = _feature_names_index(supplied_names)
-            fitted = _feature_names_index(self.feature_names_in_)
-            if not supplied.equals(fitted):
+            if getattr(self, "_fit_feature_names_generated_", False):
+                # A positional fit saw no names (e.g. behind a Pipeline step that
+                # returns an ndarray), so the caller's names label the columns.
+                fitted_names = supplied_names
+            elif not _feature_names_index(supplied_names).equals(
+                _feature_names_index(fitted_names)
+            ):
                 raise ValueError("input_features do not match feature_names_in_")
         selected_indices = ordered_indices(self.selected_features_, self.output_order)
-        return _feature_names_object_array(
-            [self.feature_names_in_[i] for i in selected_indices]
-        )
+        return _feature_names_object_array([fitted_names[i] for i in selected_indices])
 
     def fit_transform(
         self,

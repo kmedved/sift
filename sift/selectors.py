@@ -1298,6 +1298,10 @@ class _BaseSelector(SelectorMixin, BaseEstimator):
         These are the columns ``transform`` emits, so under
         ``cat_encoding="onehot"`` they are the selected categoricals' dummy
         names and can outnumber the ``True`` entries of ``get_support()``.
+
+        ``input_features`` must match ``feature_names_in_`` after a DataFrame
+        fit. After an ndarray fit, whose ``x0...`` names are only placeholders,
+        it supplies the names to select from.
         """
         check_is_fitted(self, ["selected_indices_", "feature_names_in_", "n_features_in_"])
         fitted_names = feature_names_array(self.feature_names_in_)
@@ -1307,7 +1311,11 @@ class _BaseSelector(SelectorMixin, BaseEstimator):
                 raise ValueError(
                     "input_features must have the same number of features as the fitted data"
                 )
-            if not np.array_equal(input_names, fitted_names):
+            if getattr(self, "_fit_feature_names_generated_", False):
+                # A positional fit saw no names (e.g. behind a Pipeline step that
+                # returns an ndarray), so the caller's names label the columns.
+                fitted_names = input_names
+            elif not np.array_equal(input_names, fitted_names):
                 raise ValueError(
                     "input_features is not equal to feature_names_in_"
                 )
