@@ -289,6 +289,14 @@ def normalize_resample_selections(
     return indicators, storage_bytes
 
 
+def _proxy_matches(values: pd.Series, r_min: float) -> tuple[np.ndarray, np.ndarray]:
+    positions = np.asarray(values.index, dtype=np.int64)
+    correlations = values.to_numpy(dtype=np.float64)
+    # Preserve the original skip-if-below comparison, including NaNs.
+    matches = np.flatnonzero(~(np.abs(correlations) < r_min))
+    return positions[matches], correlations[matches]
+
+
 def redundancy_report_frame(
     block: pd.DataFrame,
     *,
@@ -320,17 +328,12 @@ def redundancy_report_frame(
     for path_rank, selected_pos in enumerate(selected_indices):
         if selected_pos not in block.columns:
             continue
-        values = block[selected_pos]
-        for candidate_pos, correlation in zip(
-            np.asarray(values.index, dtype=np.int64),
-            values.to_numpy(dtype=np.float64),
-        ):
+        positions, correlations = _proxy_matches(block[selected_pos], r_min)
+        for candidate_pos, correlation in zip(positions, correlations):
             candidate_pos = int(candidate_pos)
             if candidate_pos == int(selected_pos):
                 continue
             if not include_selected and candidate_pos in selected_set:
-                continue
-            if abs(float(correlation)) < r_min:
                 continue
             records.append(
                 (
@@ -394,15 +397,10 @@ def proxy_cluster_frame(
         parent.setdefault(int(selected_pos), int(selected_pos))
         if selected_pos not in block.columns:
             continue
-        values = block[selected_pos]
-        for candidate_pos, correlation in zip(
-            np.asarray(values.index, dtype=np.int64),
-            values.to_numpy(dtype=np.float64),
-        ):
+        positions, _ = _proxy_matches(block[selected_pos], r_min)
+        for candidate_pos in positions:
             candidate_pos = int(candidate_pos)
             if candidate_pos == int(selected_pos):
-                continue
-            if abs(float(correlation)) < r_min:
                 continue
             union(int(selected_pos), candidate_pos)
 
