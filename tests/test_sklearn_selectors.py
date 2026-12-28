@@ -18,8 +18,31 @@ from sklearn.pipeline import make_pipeline
 import sift
 import sift.selectors as selectors_mod
 from sift import MRMRSelector
+from sift._metadata import resolve_row_metadata
 from sift.estimators.copula import build_cache
 from sift.selection.auto_k import AutoKConfig
+
+
+@pytest.mark.parametrize("label", ["group", 7, ("group", 1)])
+def test_metadata_column_preserves_labels_and_values(label):
+    X = pd.DataFrame([[1, 8], [2, 9]], columns=["feature", label])
+    result = resolve_row_metadata(X, group_col=label)
+    np.testing.assert_array_equal(result.groups, [8, 9])
+    assert result.extracted_columns == (label,)
+    pd.testing.assert_frame_equal(result.X, X.iloc[:, :1])
+
+
+@pytest.mark.parametrize(
+    "columns, reason",
+    [
+        (["feature", "other"], "was not found in X"),
+        (["group", "group"], "is ambiguous because X contains duplicate column labels"),
+    ],
+)
+def test_metadata_column_errors(columns, reason):
+    with pytest.raises(ValueError) as error:
+        resolve_row_metadata(pd.DataFrame(columns=columns), groups="group")
+    assert str(error.value) == f"groups='group' {reason}"
 
 
 def test_selector_auto_k_sugar_excludes_metadata_and_transform_accepts_original(contract_data):
