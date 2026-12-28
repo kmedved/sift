@@ -3,6 +3,7 @@
 from collections import defaultdict
 from typing import Any, Dict, List, Literal, Optional
 import inspect
+import numbers
 
 import numpy as np
 import pandas as pd
@@ -112,6 +113,46 @@ def _sort_catboost_rows_by_time(
         None if groups is None else groups.iloc[order].reset_index(drop=True)
     )
     return X_sorted, y_sorted, weight_sorted, groups_sorted
+
+
+def _has_integer_labels(columns: pd.Index) -> bool:
+    return any(isinstance(label, numbers.Integral) for label in columns)
+
+
+def _resolve_catboost_feature_labels(
+    features: Optional[List[str | int]],
+    columns: pd.Index,
+) -> Optional[List[str | int]]:
+    """Turn declared features into column labels of ``X`` as the caller passed it.
+
+    Integers are labels when ``columns`` has any integer label, and positions
+    otherwise. Mixing the two rules within one frame would let ``[0, 1]`` name
+    the same column twice on columns ``[1, 2, 3]``. Entries that match no
+    column pass through unchanged.
+    """
+    if features is None:
+        return None
+    if not _has_integer_labels(columns):
+        features = [
+            columns[f]
+            if isinstance(f, numbers.Integral) and 0 <= f < len(columns)
+            else f
+            for f in features
+        ]
+    return list(dict.fromkeys(features))
+
+
+def _catboost_model_names(columns: pd.Index) -> List[str]:
+    """Return names CatBoost cannot confuse with column positions.
+
+    ``Pool`` reads integer names as positions and ``select_features`` parses
+    digits and hyphens as indices and ranges, so frames with integer labels run
+    under generated names. Zero padding keeps name-ordered ties in column order.
+    Duplicate labels stay as they are, so CatBoost still rejects them.
+    """
+    if columns.is_unique and _has_integer_labels(columns):
+        return [f"x{i:06d}" for i in range(len(columns))]
+    return list(columns)
 
 
 def _resolve_catboost_feature_types(
@@ -843,8 +884,12 @@ class _CatBoostNativePreset(SelectionBackend):
         cat_features_final, text_feat = _resolve_catboost_feature_types(
             X_work,
             all_features,
-            cat_features=options["cat_features"],
-            text_features=options["text_features"],
+            cat_features=_resolve_catboost_feature_labels(
+                options["cat_features"], X.columns
+            ),
+            text_features=_resolve_catboost_feature_labels(
+                options["text_features"], X.columns
+            ),
             treat_object_as_categorical=options["treat_object_as_categorical"],
             verbose=verbose,
         )
@@ -877,19 +922,26 @@ class _CatBoostNativePreset(SelectionBackend):
             test_size=options["test_size"],
             verbose=verbose,
         )
+
+        # A custom ``cv`` has seen the caller's labels; CatBoost gets the names.
+        model_names = _catboost_model_names(X_work.columns)
+        name_of = dict(zip(all_features, model_names))
+        X_work = X_work.copy(deep=False)
+        X_work.columns = model_names
         return {
             "k_req": k_req,
             "X_work": X_work,
             "y": y,
             "sample_weights": sample_weights,
-            "all_features": all_features,
+            "all_features": model_names,
+            "label_of": dict(zip(model_names, all_features)),
             "counts": counts,
             "splits": splits,
             "model_params": model_params,
             "resolved_metric": resolved_metric,
             "resolved_hib": resolved_hib,
-            "cat_features_final": cat_features_final,
-            "text_feat": text_feat,
+            "cat_features_final": [name_of[f] for f in cat_features_final],
+            "text_feat": [name_of[f] for f in text_feat],
             "time_sha256": time_sha256,
             "options": options,
         }
@@ -996,15 +1048,25 @@ class _CatBoostNativePreset(SelectionBackend):
                 f"score={chosen['best_score']:.4f})"
             )
 
+        label_of = prepared["label_of"]
+        prefilter_features = evaluated["prefilter_features_first"]
+        if prefilter_features is not None:
+            prefilter_features = [label_of[f] for f in prefilter_features]
+        if stability_scores is not None:
+            stability_scores = stability_scores.rename(index=label_of)
+
         result = CatBoostSelectionResult(
-            selected_features=selected_features,
+            selected_features=[label_of[f] for f in selected_features],
             best_k=chosen["target_k"],
             scores_by_k=chosen["scores_mean"],
             scores_std_by_k=chosen["scores_std"],
-            feature_importances=feature_importances,
-            features_by_k=features_by_k,
+            feature_importances=feature_importances.rename(index=label_of),
+            features_by_k={
+                kk: [label_of[f] for f in features]
+                for kk, features in features_by_k.items()
+            },
             stability_scores=stability_scores,
-            prefilter_features=evaluated["prefilter_features_first"],
+            prefilter_features=prefilter_features,
             metric=prepared["resolved_metric"],
             higher_is_better=prepared["resolved_hib"],
             all_scores=dict(evaluated["all_scores"]),
@@ -1051,8 +1113,8 @@ def catboost_select(
     catboost_params: Optional[Dict[str, Any]] = None,
     algorithm: Literal['shap', 'permutation', 'prediction', 'forward', 'forward_greedy'] = 'shap',
     steps: int = 6,
-    cat_features: Optional[List[str]] = None,
-    text_features: Optional[List[str]] = None,
+    cat_features: Optional[List[str | int]] = None,
+    text_features: Optional[List[str | int]] = None,
     treat_object_as_categorical: bool = True,
     train_early_stopping_rounds: int = 20,
     gpu: bool = False,
@@ -1172,11 +1234,16 @@ def catboost_select(
     steps : int, default=6
         Elimination steps handed to CatBoost's ``select_features`` for the
         three recursive algorithms.
-    cat_features : list of str or None, default=None
-        Extra categorical columns, merged with the detected ones. Names absent
-        from ``X`` are ignored with a ``UserWarning``.
-    text_features : list of str or None, default=None
-        Columns to pass to CatBoost as text features.
+    cat_features : list of str or int, or None, default=None
+        Extra categorical columns, merged with the detected ones. Strings are
+        column names. Integers are positions in ``X`` as passed, counting any
+        ``groups``/``time``/``sample_weight`` columns, unless ``X`` has integer
+        column labels; every integer is then a label, so ``[0]`` on columns
+        ``[2, 0, 1]`` means the column labelled ``0``. Entries that match no
+        candidate column are ignored with a ``UserWarning``.
+    text_features : list of str or int, or None, default=None
+        Columns to pass to CatBoost as text features, by the same name,
+        position and label rules. Entries that match no column are ignored.
     treat_object_as_categorical : bool, default=True
         Treat ``object``/``string`` columns as categorical. With ``False``, any
         orphan object column is still auto-treated as categorical with a
@@ -1245,7 +1312,7 @@ def catboost_select(
     Warns
     -----
     UserWarning
-        For ``catboost_params`` collisions, unknown ``cat_features`` names,
+        For ``catboost_params`` collisions, unmatched ``cat_features`` entries,
         auto-treated orphan object columns, a requested ``k`` above the largest
         evaluated count, a failed ``select_features`` call that falls back to
         importance ranking, and a failed final importance computation.

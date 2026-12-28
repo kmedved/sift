@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -241,6 +242,141 @@ def test_prefilter_declared_integer_category_matches_string(method):
     assert declared.prefilter_features == detected.prefilter_features == ["proxy", "id"]
     assert declared.selected_features == detected.selected_features == ["id"]
     assert declared.scores_by_k == pytest.approx(detected.scores_by_k)
+
+
+def _integer_category_frame() -> tuple[pd.DataFrame, pd.Series]:
+    """The signal is an integer ID in the second column, behind a noisy proxy."""
+    rng = np.random.default_rng(123)
+    codes = rng.integers(0, 6, 600)
+    y = pd.Series(2 * (codes % 2) - 1 + rng.normal(scale=0.05, size=len(codes)))
+    X = pd.DataFrame(
+        {
+            "proxy": y + rng.normal(scale=1.5, size=len(codes)),
+            "id": codes,
+            "junk": rng.normal(size=len(codes)),
+        }
+    )
+    return X, y
+
+
+_INTEGER_CATEGORY_OPTIONS = dict(
+    k=1,
+    prefilter_k=1,
+    prefilter_method="cefsplus",
+    n_splits=2,
+    n_estimators=20,
+    max_depth=3,
+    steps=1,
+    random_state=0,
+)
+
+
+@pytest.mark.catboost
+@requires_catboost
+@pytest.mark.parametrize("algorithm", ["forward", "shap"])
+@pytest.mark.parametrize(
+    ("columns", "cat_features"),
+    [
+        (["proxy", "id", "junk"], [1]),
+        (["proxy", "id", "junk"], np.array([1])),
+        (["proxy", "id", "junk"], ["id", 1]),
+        ([0, 1, 2], [1]),
+        ([10, 20, 30], [20]),
+        ([2, 0, 1], [0]),
+        ([2, 0, 1], np.array([0])),
+    ],
+)
+def test_integer_cat_features_match_selection_by_name(columns, cat_features, algorithm):
+    X, y = _integer_category_frame()
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": algorithm}
+    by_name = catboost_select(X, y, cat_features=["id"], **options)
+    label = dict(zip(X.columns, columns))
+    relabelled = X.set_axis(columns, axis=1)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = catboost_select(relabelled, y, cat_features=cat_features, **options)
+
+    assert by_name.selected_features == ["id"]
+    assert result.selected_features == [label["id"]]
+    assert result.prefilter_features == [label[f] for f in by_name.prefilter_features]
+    assert result.features_by_k == {1: [label["id"]]}
+    assert result.feature_importances.index.tolist() == [label["id"]]
+    assert result.scores_by_k == by_name.scores_by_k
+    assert list(relabelled.columns) == columns
+
+
+@pytest.mark.catboost
+@requires_catboost
+def test_integer_text_features_match_selection_by_name():
+    X, y = _integer_category_frame()
+    X["id"] = np.where(X["id"] % 2, "red apple ", "blue sky ") + X["id"].astype(str)
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": "forward"}
+    by_name = catboost_select(X, y, text_features=["id"], **options)
+    by_position = catboost_select(X, y, text_features=[1], **options)
+    by_label = catboost_select(X.set_axis([2, 0, 1], axis=1), y, text_features=[0], **options)
+
+    assert by_name.selected_features == by_position.selected_features == ["id"]
+    assert by_label.selected_features == [0]
+    assert by_name.scores_by_k == by_position.scores_by_k == by_label.scores_by_k
+
+
+@pytest.mark.catboost
+@requires_catboost
+def test_positional_cat_features_count_metadata_columns():
+    X, y = _integer_category_frame()
+    X.insert(0, "entity", np.repeat(np.arange(60), 10))
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": "forward", "group_col": "entity"}
+    by_position = catboost_select(X, y, cat_features=[2], **options)
+    by_name = catboost_select(X, y, cat_features=["id"], **options)
+    assert by_position.prefilter_features == by_name.prefilter_features == ["proxy", "id"]
+    assert by_position.scores_by_k == by_name.scores_by_k
+
+
+@pytest.mark.catboost
+@requires_catboost
+@pytest.mark.parametrize("select", [catboost_regression, catboost_classif])
+def test_wrappers_accept_integer_cat_features(select):
+    X, y = _integer_category_frame()
+    target = (y > 0).astype(int) if select is catboost_classif else y
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": "forward"}
+    assert select(X, target, cat_features=[1], **options) == ["id"]
+    labelled = X.set_axis([10, 20, 30], axis=1)
+    assert select(labelled, target, cat_features=[20], **options) == [20]
+
+
+@pytest.mark.catboost
+@requires_catboost
+def test_integers_are_never_positions_on_integer_labelled_columns():
+    X, y = _integer_category_frame()
+    X.columns = [10, 20, 30]
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": "forward"}
+    with pytest.warns(UserWarning, match=r"cat_features not found in X \(ignoring\): \[1\]"):
+        result = catboost_select(X, y, cat_features=[1], **options)
+    assert result.prefilter_features == [10]
+
+
+@pytest.mark.catboost
+@requires_catboost
+def test_stability_scores_keep_integer_labels():
+    X, y = _integer_category_frame()
+    X.columns = [10, 20, 30]
+    options = {**_INTEGER_CATEGORY_OPTIONS, "algorithm": "forward"}
+    result = catboost_select(
+        X, y, cat_features=[20], use_stability=True, n_bootstrap=3, **options
+    )
+    assert result.stability_scores.to_dict() == {20: 1.0}
+
+
+@pytest.mark.catboost
+@requires_catboost
+def test_duplicate_integer_labels_are_still_rejected():
+    from catboost import CatBoostError
+
+    X, y = _integer_category_frame()
+    X.columns = [1, 1, 2]
+    with pytest.raises(CatBoostError, match="feature names should be different"):
+        catboost_select(X, y, k=1, prefilter_k=None, n_splits=2, n_estimators=5)
 
 
 @pytest.mark.parametrize("method", ["cefsplus", "mrmr"])
