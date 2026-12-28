@@ -427,6 +427,32 @@ def test_binary_class_weighted_penalized_objective_reports_pseudo_likelihood():
     )
 
 
+@pytest.mark.parametrize("k_method", ["penalized_objective", "k_posterior", "changepoint"])
+def test_weighted_binary_auto_k_does_not_admit_noise(k_method):
+    rng = np.random.default_rng(0)
+    n = 6000
+    X = pd.DataFrame(rng.normal(size=(n, 60)), columns=[f"f{i}" for i in range(60)])
+    logits = -2.75 + 0.8 * X["f0"] + 0.7 * X["f1"]
+    y = (rng.random(n) < 1.0 / (1.0 + np.exp(-logits))).astype(int)
+
+    def run(**weights):
+        return select_cefsplus_binary(
+            X, y, k="auto", auto_k_config=AutoKConfig(k_method=k_method, min_k=0, max_k=30),
+            subsample=None, verbose=False, return_result=True, **weights,
+        )
+
+    unweighted = run()
+    assert unweighted.diagnostics_["auto_k_diagnostics"]["objective_scale"].eq(2.0).all()
+    for weights in (
+        {"class_weight": "balanced"},
+        {"class_weight": {0: 1.0, 1: 3.0}},
+        {"sample_weight": rng.lognormal(0.0, 1.2, n)},
+    ):
+        selected = run(**weights).selected_features
+        assert {"f0", "f1"} <= set(selected)
+        assert len(selected) <= 4
+
+
 def test_binary_selector_class_rejects_return_result_fit_param():
     X, y = _classification_frame(seed=124)
     selector = CEFSPlusBinarySelector(k=2, verbose=False)

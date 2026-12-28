@@ -32,6 +32,19 @@ from sift.selection.filter_auto_k_common import (
 )
 
 
+def _binary_gain_scale(y: np.ndarray, sample_weight: np.ndarray) -> float:
+    """Factor putting weighted log-likelihood gains on the chi-square scale.
+
+    Uniform weights give Wilks' ``2.0``. Otherwise a null gain is inflated by
+    ``sum(w^2 r^2) / sum(w r^2)``, with ``r`` the intercept-model residual. That
+    is ``sum(w) / kish_n_eff`` for balanced classes or weights unrelated to ``y``,
+    and stays right when class weights only partly rebalance.
+    """
+    w = np.asarray(sample_weight, dtype=np.float64)
+    wr2 = w * (y - np.sum(w * y) / np.sum(w)) ** 2
+    return 2.0 * float(np.sum(wr2) / np.sum(w * wr2))
+
+
 def select_binary_elbow(
     _X, _problem: BinaryProblem, run: BinaryPathRun, _options: BinaryOptions, *,
     auto_k_config: AutoKConfig, cat_encoding: str, verbose: bool,
@@ -114,7 +127,7 @@ def select_binary_penalized(
     selected_count, auto_diag = _select_penalized_count(
         auto_objective,
         auto_k_config,
-        objective_scale=2.0,
+        objective_scale=_binary_gain_scale(run.y_sub, run.w_sub),
         n_samples=len(run.y_sub),
         sample_weight=run.w_sub,
         n_candidates=n_candidates,
@@ -197,7 +210,7 @@ def select_binary_posterior(
     selected_count, auto_diag = _select_posterior_count(
         auto_objective,
         auto_k_config,
-        objective_scale=2.0,
+        objective_scale=_binary_gain_scale(run.y_sub, run.w_sub),
         n_samples=len(run.y_sub),
         sample_weight=run.w_sub,
         n_candidates=problem.n_features_input,
@@ -252,7 +265,7 @@ def select_binary_changepoint(
     selected_count, auto_diag = select_k_changepoint(
         auto_objective,
         auto_k_config,
-        objective_scale=2.0,
+        objective_scale=_binary_gain_scale(run.y_sub, run.w_sub),
         n_eff=n_eff,
         p_candidates=len(run.feature_names),
     )
