@@ -138,55 +138,76 @@ def f_classif(X: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
     n, p = X.shape
     n_classes = int(y.max()) + 1
 
+    # Measure each mean relative to an observed value. This keeps large offsets
+    # out of the sums and leaves exactly zero residuals for constant classes.
     class_weights = np.zeros(n_classes, dtype=np.float64)
-    for i in range(n):
-        class_weights[int(y[i])] += w[i]
-
+    class_origin = np.zeros(n_classes, dtype=np.int64)
+    origin = 0
     w_sum = 0.0
     for i in range(n):
+        c_idx = int(y[i])
+        if w[i] > 0.0:
+            class_origin[c_idx] = i
+            origin = i
+        class_weights[c_idx] += w[i]
         w_sum += w[i]
 
+    # Labels are encoded before zero-weight rows are dropped, so codes can have gaps.
+    active_classes = np.flatnonzero(class_weights > 0.0)
+    df_between = active_classes.size - 1
+    df_within = w_sum - active_classes.size
+    if df_between <= 0 or df_within <= 0:
+        return np.zeros(p, dtype=np.float64)
+
     scores = np.empty(p, dtype=np.float64)
-
-    df_between = n_classes - 1
-    df_within = w_sum - n_classes
-
-    # Sweep rows within bounded column blocks. Per-column accumulation remains
-    # in row order (and therefore bitwise-equivalent to the scalar loop), while
-    # peak scratch memory is O(n_classes * block_size), not O(n_classes * p).
+    # Both row passes use O(n_classes * block_size) scratch space.
     for start in range(0, p, CLASSIFICATION_BLOCK_SIZE):
         stop = min(start + CLASSIFICATION_BLOCK_SIZE, p)
         width = stop - start
         x_mean = np.zeros(width, dtype=np.float64)
-        class_sums = np.zeros((n_classes, width), dtype=np.float64)
-        class_sq_sums = np.zeros((n_classes, width), dtype=np.float64)
+        class_means = np.zeros((n_classes, width), dtype=np.float64)
         for i in range(n):
             wi = w[i]
+            if wi <= 0.0:
+                continue
             c_idx = int(y[i])
+            ref = class_origin[c_idx]
             for local_j in range(width):
-                val = X[i, start + local_j]
-                x_mean[local_j] += wi * val
-                class_sums[c_idx, local_j] += wi * val
-                class_sq_sums[c_idx, local_j] += wi * val * val
+                j = start + local_j
+                val = X[i, j]
+                x_mean[local_j] += wi * (val - X[origin, j])
+                class_means[c_idx, local_j] += wi * (val - X[ref, j])
+
+        between = np.zeros(width, dtype=np.float64)
+        for local_j in range(width):
+            j = start + local_j
+            x_mean_j = x_mean[local_j] / w_sum
+            for c_idx in active_classes:
+                w_c = class_weights[c_idx]
+                class_means[c_idx, local_j] /= w_c
+                # Express the class mean relative to the same origin as x_mean.
+                ref = class_origin[c_idx]
+                mean_c = (X[ref, j] - X[origin, j]) + class_means[c_idx, local_j]
+                between[local_j] += w_c * (mean_c - x_mean_j) ** 2
+
+        # Sum squared residuals directly to avoid subtracting large raw moments.
+        within = np.zeros(width, dtype=np.float64)
+        for i in range(n):
+            wi = w[i]
+            if wi <= 0.0:
+                continue
+            c_idx = int(y[i])
+            ref = class_origin[c_idx]
+            for local_j in range(width):
+                j = start + local_j
+                residual = (X[i, j] - X[ref, j]) - class_means[c_idx, local_j]
+                within[local_j] += wi * residual * residual
 
         for local_j in range(width):
-            x_mean_j = x_mean[local_j] / w_sum
-            ss_between = 0.0
-            ss_within = 0.0
-            for c_idx in range(n_classes):
-                w_c = class_weights[c_idx]
-                if w_c < 1e-12:
-                    continue
-                mean_c = class_sums[c_idx, local_j] / w_c
-                ss_between += w_c * (mean_c - x_mean_j) ** 2
-                ss_within += (
-                    class_sq_sums[c_idx, local_j] - w_c * mean_c * mean_c
-                )
-
             j = start + local_j
-            if df_within <= 0 or df_between <= 0:
-                scores[j] = 0.0
-            elif ss_within <= 0.0:
+            ss_between = between[local_j]
+            ss_within = within[local_j]
+            if ss_within <= 0.0:
                 scores[j] = (
                     1.0 / np.finfo(np.float64).eps
                     if ss_between > 0.0
