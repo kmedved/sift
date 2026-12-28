@@ -15,7 +15,7 @@ from sift.estimators.copula import (
     gaussian_mi_from_corr,
 )
 from sift.selection.objective import objective_from_corr_path
-from sift.selection.panel import build_candidate_panel
+from sift.selection.panel import CandidatePanel, build_candidate_panel
 from sift.selection.proxies import (
     proxy_frame_from_panel,
     reject_unavailable_proxy_positions,
@@ -1119,6 +1119,95 @@ def cefsplus_loop_with_objective(
     )
 
 
+@njit_optional_cache(cache=True)
+def _cluster_order_sums(Z, zy, cand, codes, w, n_groups, unequal):
+    """Gather only screened columns, storing weighted rows only for the Gram."""
+    m = len(cand)
+    sums = np.zeros((n_groups, m + 1))
+    weighted = np.empty((len(w) if unequal else 0, m + 1))
+    for i in range(len(w)):
+        for j in range(m + 1):
+            value = w[i] * (zy[i] if j == m else Z[i, cand[j]])
+            sums[codes[i], j] += value
+            if unequal:
+                weighted[i, j] = value
+    return sums, weighted
+
+
+def _cluster_greedy_order(
+    cache: FeatureCache, panel: CandidatePanel, y: np.ndarray, codes: np.ndarray,
+    k: int, n_forced: int, callback: ProgressCallback | None = None,
+) -> np.ndarray:
+    """Order scalar CEFS+ discoveries under exchangeable within-group errors.
+
+    The final column in the group sums and squared-weight Gram is the target.
+    Both follow the same projections as the shrunk CEFS+ covariance. Only the
+    ordering uses the inflation factors. The caller scores the fixed path
+    with the ordinary conditional log-determinant objective.
+    """
+    from sift.selection.auto_k_xfit import _cache_target_ranks
+
+    zy = _cache_target_ranks(cache, y)
+    w = np.asarray(cache.sample_weight, dtype=np.float64)
+    group_w = np.bincount(codes, weights=w)
+    sum_w2 = w @ w
+    pair_mass = group_w @ group_w - sum_w2
+    B, weighted = _cluster_order_sums(
+        cache.Z, zy, panel.cand, codes, w, group_w.size, np.ptp(w) != 0
+    )
+    gram = weighted.T @ weighted if weighted.size else None
+    del weighted
+
+    scale, eps = 1.0 - 1e-6, 1e-12
+    m = len(panel.r)
+    L = np.zeros((m + 1, n_forced + k))
+    d = np.ones(m + 1)
+    c = scale * panel.r
+    remaining = np.ones(m, dtype=bool)
+    selected = np.empty(k, dtype=np.int64)
+    for t in range(n_forced + k):
+        if t < n_forced:
+            # The panel places protected columns first, in include order.
+            j = t
+        else:
+            # Removing the diagonal leaves weighted cross-products of
+            # distinct residuals within groups. Singleton groups add none.
+            H = d * sum_w2 if gram is None else gram.diagonal()
+            ss = np.einsum("ij,ij->j", B, B)
+            denom = d[-1] * pair_mass
+            rho = np.clip((ss[-1] - H[-1]) / denom, 0.0, 1.0) if denom > 0 else 0.0
+            ratio = np.divide(ss[:-1], H[:-1], out=np.ones(m), where=H[:-1] > 0)
+            deff = 1.0 + rho * np.maximum(ratio - 1.0, 0.0)
+            gain = np.log(np.maximum(d[:-1], eps)) - np.log(
+                np.maximum(d[:-1] - c * c / d[-1], eps)
+            )
+            score = gain / deff
+            score[~remaining] = -np.inf
+            tied = np.flatnonzero(score.max() - score < 1e-12)
+            j = tied[np.argmax(panel.rel[tied])]
+            selected[t - n_forced] = j
+            if callback is not None:
+                report_progress(callback, t - n_forced + 1, k, stage="path", selector="cefsplus")
+
+        remaining[j] = False
+        sq = np.sqrt(max(d[j], eps))
+        col = L[:, t]
+        col[:-1] = (scale * panel.R[:, j] - L[:-1, :t] @ L[j, :t]) / sq
+        col[:-1][~remaining] = 0.0
+        col[-1] = c[j] / sq
+        d -= col * col
+        c -= col[:-1] * col[-1]
+
+        # q <- q - q_j v.T, so B gets a rank-one update and the Gram
+        # (q.T @ diag(w**2) @ q) gets the corresponding symmetric update.
+        v = col / sq
+        B -= B[:, j, None] * v
+        if gram is not None:
+            h = gram[:, j] - 0.5 * gram[j, j] * v
+            gram -= np.outer(v, h) + np.outer(h, v)
+    return selected
+
+
 def _conditional_discovery_objective(
     R: np.ndarray,
     r: np.ndarray,
@@ -1440,6 +1529,7 @@ def _select_cached_impl(
     feature_blocks=None,
     *,
     compose_include: bool = True,
+    order_codes: np.ndarray | None = None,
 ):
     from sift._preprocess import to_numpy, validate_k
 
@@ -1667,7 +1757,11 @@ def _select_cached_impl(
             callback=callback,
         )
     elif method == "cefsplus":
-        if use_forced:
+        if order_codes is not None:
+            sel_local = _cluster_greedy_order(
+                cache, panel, y_arr, order_codes, k_actual, n_forced, callback
+            )
+        elif use_forced:
             want_objective = bool(return_objective or return_result)
             sel_local, cond_objective = _cefsplus_loop_core_conditioned(
                 R_cand,

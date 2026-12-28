@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import wraps
 from typing import Literal, Optional
 import time as time_module
 import warnings
@@ -31,12 +32,10 @@ from sift.selection.auto_k_xfit import (
     select_k_xfit_objective,
     xfit_objective_curves,
 )
+from sift.selection import filter_auto_k_binary as _binary
 from sift.selection.filter_auto_k_binary import (
-    select_binary_changepoint as select_binary_changepoint,
     select_binary_elbow as select_binary_elbow,
     select_binary_evaluate as select_binary_evaluate,
-    select_binary_penalized as select_binary_penalized,
-    select_binary_posterior as select_binary_posterior,
 )
 from sift.selection.filter_auto_k_cache import (
     _cache_uses_synthetic_feature_names as _cache_uses_synthetic_feature_names,
@@ -81,6 +80,21 @@ from sift.selection.filter_auto_k_router import (
 
 EvalData = tuple[pd.DataFrame, np.ndarray, Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]
 GaussianAutoKResult = tuple[list[str], list[int], pd.DataFrame, dict]
+
+
+def _binary_gain_rule(rule):
+    @wraps(rule)
+    def run(*args, auto_k_config, **kwargs):
+        if auto_k_config.greedy_order == "cluster":
+            raise ValueError("greedy_order='cluster' is unavailable for binary log-loss CEFS+")
+        return rule(*args, auto_k_config=auto_k_config, **kwargs)
+
+    return run
+
+
+select_binary_changepoint = _binary_gain_rule(_binary.select_binary_changepoint)
+select_binary_penalized = _binary_gain_rule(_binary.select_binary_penalized)
+select_binary_posterior = _binary_gain_rule(_binary.select_binary_posterior)
 
 
 def _run_gaussian_routed_path(routed_config: AutoKConfig, **kwargs) -> GaussianAutoKResult:
@@ -288,6 +302,8 @@ def _reject_unsupported_block_auto_k(auto_k_config: AutoKConfig, unused: dict, c
         return
     if _feature_blocks_are_identity(unused.get("feature_blocks"), cache):
         return
+    if auto_k_config.greedy_order == "cluster":
+        raise ValueError("greedy_order='cluster' does not support multi-column feature_blocks")
     from sift.selection.blocks import require_block_auto_k
 
     require_block_auto_k(auto_k_config.k_method)
@@ -451,6 +467,8 @@ def select_gaussian_penalized_path(
         corr_prune=corr_prune,
         want_indices=True,
         return_objective=True,
+        greedy_order=auto_k_config.greedy_order,
+        groups=_unused.get("groups"),
         callback=_unused.get("callback"),
         include=_unused.get("include"),
         exclude=_unused.get("exclude"),
@@ -568,6 +586,8 @@ def select_gaussian_posterior_path(
         corr_prune=corr_prune,
         want_indices=True,
         return_objective=True,
+        greedy_order=auto_k_config.greedy_order,
+        groups=_unused.get("groups"),
         callback=_unused.get("callback"),
         include=_unused.get("include"),
         exclude=_unused.get("exclude"),
@@ -629,6 +649,8 @@ def select_gaussian_chi2_path(
         corr_prune=corr_prune,
         want_indices=True,
         return_objective=True,
+        greedy_order=auto_k_config.greedy_order,
+        groups=_unused.get("groups"),
         callback=_unused.get("callback"),
         include=_unused.get("include"),
         exclude=_unused.get("exclude"),
@@ -695,6 +717,8 @@ def select_gaussian_forward_stop_path(
         corr_prune=corr_prune,
         want_indices=True,
         return_objective=True,
+        greedy_order=auto_k_config.greedy_order,
+        groups=_unused.get("groups"),
         callback=_unused.get("callback"),
         include=_unused.get("include"),
         exclude=_unused.get("exclude"),
@@ -761,6 +785,8 @@ def select_gaussian_changepoint_path(
         corr_prune=corr_prune,
         want_indices=True,
         return_objective=True,
+        greedy_order=auto_k_config.greedy_order,
+        groups=_unused.get("groups"),
         callback=_unused.get("callback"),
         include=_unused.get("include"),
         exclude=_unused.get("exclude"),
@@ -1236,6 +1262,11 @@ def select_gaussian_auto_path(
         cache, method=method, groups=groups, time=time, n_targets=n_targets
     )
     routed_config, reason = _auto_route_config(auto_k_config, facts)
+    if auto_k_config.greedy_order == "cluster" and routed_config.k_method != "penalized_objective":
+        raise ValueError(
+            f"greedy_order='cluster' is unavailable on the routed {routed_config.k_method!r} "
+            "path. Use Gaussian CEFS+ with k_method='penalized_objective' or 'chi2_stop'."
+        )
     if kwargs.get("feature_blocks") is not None and not _feature_blocks_are_identity(
         kwargs.get("feature_blocks"), cache
     ):
