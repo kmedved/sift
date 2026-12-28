@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## 2.4.0 (2026-12-28)
 
 ### Changed defaults
 
