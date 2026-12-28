@@ -713,6 +713,34 @@ def test_binned_jmi_rounded_weights_use_kish_correction_at_any_scale():
         np.testing.assert_allclose(score, [expected], atol=1e-14, rtol=0.0)
 
 
+def test_binned_jmi_kernel_is_bit_identical_to_bincount_entropies():
+    rng = np.random.default_rng(17)
+    n, n_bins, n_y = 400, 6, 3
+    codes = rng.integers(0, n_bins, size=(n, 5)).astype(np.int32)
+    s, y = codes[:, 0], rng.integers(0, n_y, size=n)
+    # Column 4 has a code past n_bins, which the kernel leaves to bincount.
+    codes[0, 4] = n_bins
+    weights = rng.uniform(0.0, 2.5, size=n) * (rng.random(n) > 0.2)
+    _, w, w_sum, n_eff = jmi._canonical_binned_weights(weights, n)
+
+    def stats(c):
+        return jmi._weighted_entropy_from_codes(c, w, w_sum=w_sum)
+
+    expected = [
+        jmi._miller_madow_mi(
+            stats(f * n_bins + s), stats(y), stats((f * n_bins + s) * n_y + y), n_eff
+        )
+        for f in codes.T
+    ]
+    actual = binned_joint_mi_indexed_prebinned(
+        codes, np.arange(5), s, y, weights, n_bins=n_bins, n_y_bins=n_y
+    )
+    np.testing.assert_array_equal(actual, expected)
+    # A mismatched selected column must raise, not be indexed by the kernel.
+    with pytest.raises(ValueError):
+        binned_joint_mi(rng.normal(size=9), codes, y, np.ones(n), y_kind="discrete")
+
+
 @pytest.mark.parametrize("selector", [select_jmi, select_jmim])
 def test_public_binned_jmi_row_replication_adversarial_tie(selector):
     X = np.array(
