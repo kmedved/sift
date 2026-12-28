@@ -96,6 +96,18 @@ from sift.scoring import is_sklearn_scorer, sklearn_scorer_label
 _ENCODING_WEIGHT_INHERIT = object()
 
 
+def _group_split_codes(groups) -> np.ndarray:
+    """Integer group codes for ``GroupKFold``, which cannot sort mixed-type labels.
+
+    Codes follow sorted label order because ``GroupKFold`` breaks ties between
+    equal-sized groups by that order.
+    """
+    codes, _ = pd.factorize(np.asarray(groups).reshape(-1), sort=True)
+    if np.any(codes < 0):
+        raise ValueError("group_cv requires groups without missing values")
+    return codes
+
+
 def choose_k_from_score_curve(
     diagnostics: pd.DataFrame,
     config: AutoKConfig,
@@ -804,7 +816,8 @@ def select_k_auto(
         if groups is None:
             raise ValueError("group_cv strategy requires groups parameter")
 
-        n_unique = len(np.unique(groups))
+        group_codes = _group_split_codes(groups)
+        n_unique = len(np.unique(group_codes))
         n_splits = min(config.n_splits, n_unique)
         if n_splits < 2:
             raise ValueError(f"group_cv requires at least 2 groups, got {n_unique}")
@@ -812,7 +825,7 @@ def select_k_auto(
         gkf = GroupKFold(n_splits=n_splits)
 
         all_scores = {k: [] for k in k_grid}
-        for train_idx, val_idx in gkf.split(X_path_df, y_arr, groups):
+        for train_idx, val_idx in gkf.split(X_path_df, y_arr, group_codes):
             fold_scores = _evaluate_prefix_split(
                 train_idx=train_idx,
                 val_idx=val_idx,
