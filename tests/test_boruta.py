@@ -397,10 +397,10 @@ def test_boruta_holdout_cannot_make_a_constant_training_feature_predictive():
 
 
 @pytest.mark.catboost
-@pytest.mark.parametrize("mode, fill", [("test", 2.0), ("train", 5.0)])
+@pytest.mark.parametrize("mode, fill", [("test", 2.0), ("train", 3.8)])
 def test_boruta_imputation_matches_explicit_fill(mode, fill):
     pytest.importorskip("catboost")
-    # The positive-weight training mean is 2. The original full-column mean is 5.
+    # Positive-weight means: 2 over the training split, 3.8 over the full column.
     X = np.array([np.nan, 1.0, 3.0, 11.0, 1.0, 3.0, np.inf, 11.0])[:, None]
     weights = np.ones(8)
     weights[3] = 0.0
@@ -415,6 +415,56 @@ def test_boruta_imputation_matches_explicit_fill(mode, fill):
     expected = fit(np.where(np.isfinite(X), X, fill))
     np.testing.assert_allclose(actual.mean_importance_, expected.mean_importance_)
     np.testing.assert_allclose(actual.shadow_thresholds_, expected.shadow_thresholds_)
+
+
+@pytest.mark.parametrize(
+    "options, metadata",
+    [
+        ({}, ()),
+        ({"shadow_mode": "rows"}, ()),
+        ({}, ("groups",)),
+        ({}, ("time",)),
+        ({"shadow_method": "block"}, ("groups", "time")),
+        ({"task": "classification"}, ()),
+        pytest.param(
+            {"importance": "shap", "importance_data": "test"},
+            ("groups", "time"),
+            marks=pytest.mark.catboost,
+        ),
+    ],
+)
+def test_zero_weight_rows_match_dropping_them(options, metadata):
+    if options.get("importance") == "shap":
+        pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    n = 120
+    X = rng.normal(size=(n, 5))
+    y = X[:, 0] + rng.normal(size=n)
+    weights = rng.uniform(0.5, 2.0, size=n)
+    rows = {"groups": rng.integers(0, 4, size=n), "time": rng.permutation(n)}
+    rows = {name: rows[name] for name in metadata}
+    if options.get("task") == "classification":
+        y = (y > 0).astype(int)
+    X[rng.random(X.shape) < 0.1] = np.nan
+
+    dropped = rng.random(n) < 0.4
+    weights[dropped] = 0.0
+    X[dropped] = 50.0
+    y[dropped] = 2  # For classification, a class no positive-weight row has.
+    keep = ~dropped
+
+    def fit(mask):
+        return BorutaSelector(n_estimators=10, max_iter=5, **options).fit(
+            X[mask],
+            y[mask],
+            sample_weight=weights[mask],
+            **{name: values[mask] for name, values in rows.items()},
+        )
+
+    actual, expected = fit(np.ones(n, dtype=bool)), fit(keep)
+    np.testing.assert_array_equal(actual.status_, expected.status_)
+    np.testing.assert_array_equal(actual.mean_importance_, expected.mean_importance_)
+    np.testing.assert_array_equal(actual.shadow_thresholds_, expected.shadow_thresholds_)
 
 
 def test_boruta_importance_data_test_builds_shadows_after_split(monkeypatch):
