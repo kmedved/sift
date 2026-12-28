@@ -49,3 +49,17 @@ def test_fold_local_prefilter_requires_complete_coverage(algorithm):
 def test_incomplete_and_nonfinite_scores_cannot_compete():
     scores = {1: [4.0, 5.0], 2: [1.0], 3: [1.0, np.nan], 4: [np.inf, 1.0]}
     assert cb._complete_catboost_scores(scores, n_splits=2) == {1: [4.0, 5.0]}
+
+
+@pytest.mark.catboost
+@pytest.mark.parametrize("grid", [{"feature_counts": [5, 4]}, {"min_features": 4}])
+def test_counts_above_the_prefilter_clip_to_the_shared_pool(grid):
+    pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(200, 6)), columns=[f"f{i}" for i in range(6)])
+    y = X["f0"] + 0.1 * rng.normal(size=200)
+    result = cb.catboost_select(
+        X, y, prefilter_k=3, algorithm="forward", n_splits=2, n_estimators=10, **grid
+    )
+    assert result.best_k == 3
+    assert result.scores_by_k.keys() == {3}

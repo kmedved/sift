@@ -387,6 +387,7 @@ def _run_catboost_split_evaluation(
     all_scores: Dict[int, List[float]] = defaultdict(list)
     all_features_by_k: Dict[int, List[List[str]]] = defaultdict(list)
     prefilter_features_first = None
+    planned_counts: List[set[int]] = []
     model_params = dict(model_params)
     user_controls_overfitting = any(
         key in model_params for key in ("od_type", "od_wait", "od_pval")
@@ -433,6 +434,7 @@ def _run_catboost_split_evaluation(
         fold_cat = [f for f in cat_features_final if f in features]
         fold_text = [f for f in text_feat if f in features]
         fold_counts = sorted({min(kk, len(features)) for kk in counts}, reverse=True)
+        planned_counts.append(set(fold_counts))
 
         if algorithm == 'forward':
             scores, selected_feats = _forward_select_single_split(
@@ -533,10 +535,13 @@ def _run_catboost_split_evaluation(
             )
 
     complete_scores = _complete_catboost_scores(all_scores, len(splits))
-    # Clipped counts and greedy prefixes alone cannot satisfy an automatic
-    # search. A fixed k still allows the documented fallback to a smaller count.
+    # An automatic search needs a complete count that every fold planned to
+    # score. Requests above the prefiltered pool clip to its size, which counts
+    # when all folds agree on it. Greedy's internal prefixes alone do not. A
+    # fixed k still allows the documented fallback to a smaller count.
     if not complete_scores or (
-        k_req is None and complete_scores.keys().isdisjoint(counts)
+        k_req is None
+        and complete_scores.keys().isdisjoint(set.intersection(*planned_counts))
     ):
         raise ValueError(
             "No requested feature count has a finite score on every validation fold."
