@@ -11,21 +11,16 @@ import warnings
 from sklearn import config_context
 from sklearn.base import BaseEstimator, clone
 from sklearn.feature_selection import SelectorMixin
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import (
-    Lasso, LassoCV, ElasticNet, ElasticNetCV,
-    LogisticRegression, LogisticRegressionCV, Ridge,
-)
+from sklearn.linear_model import ElasticNet, Lasso, LogisticRegression, Ridge, enet_path
 from sklearn.preprocessing import StandardScaler, LabelEncoder
 from sklearn.metrics import get_scorer
 from sklearn.model_selection import (
-    GridSearchCV,
     GroupKFold,
     KFold,
     StratifiedKFold,
     TimeSeriesSplit,
 )
-from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.pipeline import make_pipeline
 from sklearn.utils.validation import check_is_fitted
 from sklearn.utils.metadata_routing import UNUSED
 from joblib import Parallel, delayed
@@ -176,12 +171,40 @@ def _single_threaded_blas(func):
     return wrapped
 
 
-def _cv_alpha_grid_kwargs(model_cls, n_alphas: int) -> dict[str, int]:
-    """Return sklearn-version-compatible alpha-grid kwargs for CV estimators."""
-    params = inspect.signature(model_cls).parameters
-    if "n_alphas" in params:
-        return {"n_alphas": int(n_alphas)}
-    return {"alphas": int(n_alphas)}
+def _positive_weight_rows(X, y, sample_weight, groups, time):
+    """Keep row context aligned before encoding labels, normalizing or splitting."""
+    n = len(y)
+    groups = None if groups is None else np.asarray(groups).ravel()
+    time = None if time is None else np.asarray(time).ravel()
+    for name, values in (("groups", groups), ("time", time)):
+        if values is not None and len(values) != n:
+            raise ValueError(f"{name} has {len(values)} rows but X has {n}")
+    if sample_weight is not None:
+        sample_weight = ensure_weights(sample_weight, n, normalize=False)
+        keep = sample_weight > 0
+        if not keep.all():
+            X = X.iloc[keep] if isinstance(X, pd.DataFrame) else np.asarray(X)[keep]
+            y = np.asarray(y)[keep]
+            sample_weight = sample_weight[keep]
+            if groups is not None:
+                groups = groups[keep]
+            if time is not None:
+                time = time[keep]
+    return X, y, sample_weight, groups, time
+
+
+def _impute_features(X, sample_weight, X_val=None):
+    """Fill nonfinite values in both matrices with weighted training means."""
+    finite = np.isfinite(X)
+    if finite.all() and (X_val is None or np.isfinite(X_val).all()):
+        return X, X_val
+    weights = np.ones(len(X)) if sample_weight is None else np.asarray(sample_weight, dtype=float)
+    mass = np.einsum("ij,i->j", finite, weights)
+    sums = np.where(finite, X, 0.0).T @ weights
+    means = np.divide(sums, mass, out=np.zeros_like(sums), where=mass > 0).astype(X.dtype)
+    if X_val is not None:
+        X_val = np.where(np.isfinite(X_val), X_val, means)
+    return np.where(finite, X, means), X_val
 
 
 def _logistic_penalty_kwargs(model_cls, penalty: str) -> dict[str, object]:
@@ -426,7 +449,8 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             (a wider, zero-width or 3-D target), or a length that differs
             from the rows of ``X``, raises ``ValueError``.
         sample_weight : array-like of shape (n_samples,), optional
-            Sample weights.
+            Weights for preprocessing, model fitting and validation. Rows
+            with zero weight are excluded before splitting and resampling.
         groups : array, optional
             Group labels. If provided with time, uses block bootstrap.
             Required for ``resample="groups"``, which draws whole groups.
@@ -580,6 +604,9 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 X, y, sample_weight, feature_names
             )
         else:
+            X, y, sample_weight, groups, time = _positive_weight_rows(
+                X, y, sample_weight, groups, time
+            )
             X, y, sample_weight, feature_names = self._prep_arrays(
                 X, y, sample_weight, feature_names
             )
@@ -593,18 +620,8 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             )
             y = np.asarray(y, dtype=np.float64) - self._target_center_
 
-        n, p = X.shape
         self.feature_names_in_ = feature_names_array(feature_names)
-        self.n_features_in_ = p
-
-        if groups is not None:
-            groups = np.asarray(groups)
-            if len(groups) != n:
-                raise ValueError(f"groups has {len(groups)} rows but X has {n}")
-        if time is not None:
-            time = np.asarray(time)
-            if len(time) != n:
-                raise ValueError(f"time has {len(time)} rows but X has {n}")
+        self.n_features_in_ = X.shape[1]
 
         # Tune alpha on raw rows so every CV fold owns its imputation and scale
         # statistics. Full-data preprocessing below is only for final fits.
@@ -623,26 +640,13 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             self.alpha_ = configured_alpha
             self.alpha_rule_effective_ = "fixed"
 
-        X_proxy = None
-        w_proxy = None
-        if self.store_proxies:
-            from sift._impute import mean_impute
-            from sift._preprocess import ensure_weights
-
-            X_arr = np.asarray(X, dtype=np.float64)
-            weights = ensure_weights(sample_weight, n, normalize=True)
-            positive = np.flatnonzero(weights > 0.0)
-            if positive.size == 0:
-                raise ValueError(
-                    "store_proxies=True requires at least one positive-weight row"
-                )
-            X_proxy = mean_impute(X_arr[positive], copy=True)
-            w_proxy = np.asarray(weights[positive], dtype=np.float64).copy()
-
         # Impute and standardize the final fit data after alpha is chosen.
-        X = self._impute_with_fit_stats(X, fit=True)
+        X, _ = _impute_features(X, sample_weight)
+        X_proxy = X if self.store_proxies else None
+        w_proxy = sample_weight if self.store_proxies else None
         self._scaler = StandardScaler()
-        X_scaled = self._scaler.fit_transform(X)
+        X_scaled = self._scaler.fit_transform(X, sample_weight=sample_weight)
+        self._impute_means_ = self._scaler.mean_.astype(np.float32)
 
         if self.verbose:
             task_str = 'classification' if self.task == 'classification' else 'regression'
@@ -1164,6 +1168,16 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 + ", ".join(missing_context)
             )
 
+        y_values = np.asarray(_single_target_y(y)).ravel()
+        if len(y_values) != len(X):
+            raise ValueError("X and y must have the same number of rows")
+        X, y_values, weight_values, groups_values, time_values = _positive_weight_rows(
+            X, y_values, sample_weight, groups, time
+        )
+        n_rows = len(y_values)
+        if weight_values is not None:
+            weight_values = ensure_weights(weight_values, n_rows, normalize=True)
+
         if isinstance(X, pd.DataFrame):
             X_feature_source = self._select_dataframe_columns(
                 X,
@@ -1183,20 +1197,6 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             raise ValueError(
                 f"X must have {self.n_features_in_} feature columns for threshold tuning"
             )
-        y_values = np.asarray(_single_target_y(y)).ravel()
-        if y_values.shape[0] != X_values.shape[0]:
-            raise ValueError("X and y must have the same number of rows")
-        n_rows = X_values.shape[0]
-        weight_values = (
-            None
-            if sample_weight is None
-            else ensure_weights(sample_weight, n_rows, normalize=True)
-        )
-        groups_values = None if groups is None else np.asarray(groups).ravel()
-        time_values = None if time is None else np.asarray(time).ravel()
-        for name, values in (("groups", groups_values), ("time", time_values)):
-            if values is not None and values.shape[0] != n_rows:
-                raise ValueError(f"{name} has {values.shape[0]} rows but X has {n_rows}")
 
         # TimeSeriesSplit assumes rows are already chronological. Reorder all
         # aligned inputs locally rather than requiring callers to mutate them.
@@ -1298,27 +1298,27 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                     if self.task == 'classification'
                     else Ridge(alpha=1.0)
                 )
-                model = make_pipeline(
-                    SimpleImputer(strategy="mean"),
-                    StandardScaler(),
-                    downstream,
-                )
+                model = make_pipeline(StandardScaler(), downstream)
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
+                        train_weight = fold_fit_kwargs.get("sample_weight")
+                        X_train, X_score = _impute_features(
+                            np.asarray(X_values[train_idx][:, selected], dtype=float),
+                            train_weight,
+                            np.asarray(X_values[val_idx][:, selected], dtype=float),
+                        )
                         downstream_fit_kwargs = {}
-                        if weight_values is not None:
+                        if train_weight is not None:
+                            downstream_fit_kwargs["standardscaler__sample_weight"] = train_weight
                             final_name = model.steps[-1][0]
-                            downstream_fit_kwargs[f"{final_name}__sample_weight"] = (
-                                weight_values[train_idx]
-                            )
+                            downstream_fit_kwargs[f"{final_name}__sample_weight"] = train_weight
                         with config_context(enable_metadata_routing=False):
                             model.fit(
-                                X_values[train_idx][:, selected],
+                                X_train,
                                 y_values[train_idx],
                                 **downstream_fit_kwargs,
                             )
-                        X_score = X_values[val_idx][:, selected]
                         y_score = y_values[val_idx]
                         if is_sklearn_scorer(scorer):
                             score = score_with_sklearn_scorer(
@@ -1553,32 +1553,6 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             raise ValueError("store_proxies must be a boolean")
         self.store_proxies = bool(self.store_proxies)
 
-    def _impute_with_fit_stats(self, X: np.ndarray, *, fit: bool = False) -> np.ndarray:
-        """Mean-impute using fit-time statistics, optionally storing them."""
-        X_arr = np.asarray(X, dtype=np.float32)
-        X_arr = np.where(np.isfinite(X_arr), X_arr, np.nan)
-        if not np.isnan(X_arr).any():
-            if fit:
-                self._impute_means_ = np.mean(X_arr, axis=0).astype(np.float32, copy=False)
-                self._impute_means_ = np.where(np.isfinite(self._impute_means_), self._impute_means_, 0.0)
-            return X_arr
-
-        if fit:
-            with np.errstate(all="ignore"):
-                means = np.nanmean(X_arr, axis=0)
-            self._impute_means_ = np.where(np.isfinite(means), means, 0.0).astype(np.float32, copy=False)
-        elif not hasattr(self, "_impute_means_"):
-            raise ValueError("Imputation statistics are unavailable. Call fit() before transforming.")
-
-        means = np.asarray(self._impute_means_, dtype=X_arr.dtype)
-        mask = ~np.isfinite(X_arr)
-        if mask.any():
-            X_arr = X_arr.copy()
-            X_arr[mask] = np.nan
-            row_idx, col_idx = np.where(mask)
-            X_arr[row_idx, col_idx] = means[col_idx]
-        return X_arr
-
     def _prep_arrays(
         self,
         X,
@@ -1627,9 +1601,6 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         y_raw = np.asarray(y)
 
         X = np.asarray(X, dtype=np.float32)
-        X = np.where(np.isfinite(X), X, np.nan)
-        if np.isnan(X).any():
-            X = X.copy()
 
         # Handle labels properly for classification
         if self.task == 'classification':
@@ -1789,108 +1760,83 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 groups_sub = np.asarray(groups)[idx]
                 if len(np.unique(groups_sub)) < 2:
                     idx = idx[np.argsort(np.asarray(time)[idx], kind="mergesort")]
-        cv = self._alpha_cv(idx, y, groups, time)
+        y_sub = np.asarray(y)[idx]
+        weights = np.asarray(sample_weight, dtype=np.float64)[idx]
+        if self.task == "classification":
+            # Order by increasing C so tied accuracies prefer the sparsest fit.
+            alphas = 1.0 / np.logspace(-4, 4, 20)
+        else:
+            centered = y_sub - np.average(y_sub, weights=weights)
+            y_scale = np.sqrt(np.average(centered**2, weights=weights))
+            if not np.isfinite(y_scale) or y_scale <= 0.0:
+                y_scale = np.finfo(np.float64).tiny * 1e4
+            alphas = y_scale * np.logspace(-4, 0, 30)
 
-        if self.task == 'classification':
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cv = self._alpha_cv(idx, y, groups, time)
+            scores = np.array([
+                self._alpha_fold_scores(
+                    X[idx[train]], y_sub[train], weights[train],
+                    X[idx[val]], y_sub[val], weights[val], alphas,
+                )
+                for train, val in cv
+            ])
+        if self.task == "classification":
+            self._alpha_ref_weight_ = float(np.mean([weights[t].sum() for t, _ in cv]))
+        return self._select_alpha(alphas, scores)
+
+    def _alpha_fold_scores(self, X_train, y_train, w_train, X_val, y_val, w_val, alphas):
+        """Score the entire grid using one set of training-fold statistics."""
+        if self.task == "classification" and np.all(y_train == y_train[0]):
+            # An early time window may contain only one class. Every penalty
+            # then makes the same constant prediction.
+            accuracy = np.average(y_val == y_train[0], weights=w_val)
+            return np.full(len(alphas), accuracy)
+        if self.task == "regression":
+            X_train = np.asarray(X_train, dtype=np.float64, order="F")
+            X_val = np.asarray(X_val, dtype=np.float64)
+        X_train, X_val = _impute_features(X_train, w_train, X_val)
+        scaler = StandardScaler().fit(X_train, sample_weight=w_train)
+        X_train = scaler.transform(X_train, copy=False)
+        X_val = scaler.transform(X_val, copy=False)
+
+        if self.task == "classification":
             model = LogisticRegression(
-                solver='saga',
+                solver="saga",
                 tol=1e-3,
                 max_iter=2000,
                 random_state=self._random_seed_for_fit(),
-                n_jobs=1,
                 **_logistic_penalty_kwargs(LogisticRegression, "l1"),
             )
-            # Preserve the sparse-selection contract of the prior
-            # LogisticRegressionCV path while keeping imputation/scaling local
-            # to every fold. Accuracy also selects the strongest penalty among
-            # tied grid points because C is ordered from small to large.
-            param_grid = {"model__C": np.logspace(-4, 4, 20)}
-            scoring = "accuracy"
-        else:
-            y_scale = float(np.std(np.asarray(y)[idx]))
-            if not np.isfinite(y_scale) or y_scale <= 0.0:
-                y_scale = np.finfo(np.float64).tiny * 1e4
-            alpha_grid = y_scale * np.logspace(-4, 0, 30)
-            if self.l1_ratio >= 1.0:
-                model = Lasso(max_iter=2000)
-            else:
-                model = ElasticNet(l1_ratio=self.l1_ratio, max_iter=2000)
-            param_grid = {"model__alpha": alpha_grid}
-            scoring = "neg_mean_squared_error"
+            scores = []
+            for alpha in alphas:
+                model.set_params(C=1.0 / alpha)
+                model.fit(X_train, y_train, sample_weight=w_train)
+                scores.append(model.score(X_val, y_val, sample_weight=w_val))
+            return np.asarray(scores)
 
-        pipeline = Pipeline(
-            [
-                ("imputer", SimpleImputer(strategy="mean")),
-                ("scaler", StandardScaler()),
-                ("model", model),
-            ]
+        # enet_path fits without an intercept and divides loss by n. Center
+        # both inputs and give the weights mean one, as ElasticNet.fit does.
+        center = np.average(y_train, weights=w_train)
+        root = np.sqrt(w_train / w_train.mean())
+        X_train *= root[:, None]
+        _, coefs, _ = enet_path(
+            X_train, (y_train - center) * root,
+            alphas=alphas[::-1], l1_ratio=self.l1_ratio,
+            max_iter=2000, tol=1e-8, copy_X=False,
         )
-        search = GridSearchCV(
-            pipeline,
-            param_grid=param_grid,
-            cv=cv,
-            scoring=scoring,
-            n_jobs=1,
-            error_score=np.nan,
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            # GridSearchCV is private implementation detail here.  An outer
-            # routed Pipeline must not reinterpret its legacy ``step__param``
-            # kwargs when sklearn metadata routing is globally enabled.
-            with config_context(enable_metadata_routing=False):
-                search.fit(
-                    np.asarray(X)[idx],
-                    np.asarray(y)[idx],
-                    model__sample_weight=np.asarray(sample_weight)[idx],
-                )
+        errors = X_val @ coefs - (y_val - center)[:, None]
+        return -np.average(errors**2, weights=w_val, axis=0)[::-1]
 
-        if self.task == 'classification':
-            self._alpha_ref_weight_ = self._cv_train_weight(cv, idx, sample_weight)
-            parameter = "model__C"
-            best_value = float(search.best_params_[parameter])
-            if self.alpha_rule == "one_se":
-                best_value = self._one_se_parameter(search, parameter, prefer="smaller")
-            return 1.0 / best_value
-        parameter = "model__alpha"
-        best_value = float(search.best_params_[parameter])
-        if self.alpha_rule == "one_se":
-            best_value = self._one_se_parameter(search, parameter, prefer="larger")
-        return best_value
-
-    @staticmethod
-    def _one_se_parameter(search, parameter: str, *, prefer: str) -> float:
-        """Return the strongest parameter within one SE of the best CV score."""
-        results = search.cv_results_
-        means = np.asarray(results["mean_test_score"], dtype=np.float64)
-        stds = np.asarray(results["std_test_score"], dtype=np.float64)
-        finite = np.isfinite(means) & np.isfinite(stds)
-        if not bool(finite.any()):
-            return float(search.best_params_[parameter])
-        best_idx = int(np.nanargmax(np.where(finite, means, -np.inf)))
-        n_splits = max(int(getattr(search, "n_splits_", 1)), 1)
-        cutoff = means[best_idx] - stds[best_idx] / np.sqrt(n_splits)
-        eligible = np.flatnonzero(finite & (means >= cutoff))
-        values = np.asarray(
-            [params[parameter] for params in results["params"]],
-            dtype=np.float64,
-        )
-        if prefer == "larger":
-            chosen = int(eligible[np.argmax(values[eligible])])
-        elif prefer == "smaller":
-            chosen = int(eligible[np.argmin(values[eligible])])
-        else:
-            raise ValueError("prefer must be 'larger' or 'smaller'")
-        return float(values[chosen])
-
-    @staticmethod
-    def _cv_train_weight(cv, idx: np.ndarray, sample_weight: np.ndarray) -> float:
-        """Mean total sample weight of the CV training folds used for alpha search."""
-        w_idx = np.asarray(sample_weight, dtype=np.float64)[idx]
-        if isinstance(cv, (int, np.integer)):
-            return float(w_idx.sum()) * (int(cv) - 1) / int(cv)
-        totals = [float(w_idx[np.asarray(train, dtype=np.int64)].sum()) for train, _ in cv]
-        return float(np.mean(totals)) if totals else float(w_idx.sum())
+    def _select_alpha(self, alphas, scores) -> float:
+        """Give each fold equal weight after scoring its validation rows."""
+        means = scores.mean(axis=0)
+        best = means.argmax()
+        if self.alpha_rule == "best":
+            return float(alphas[best])
+        cutoff = means[best] - scores[:, best].std() / np.sqrt(len(scores))
+        return float(alphas[means >= cutoff].max())
 
     def _classification_C(self, train_weight: np.ndarray) -> float:
         """Bootstrap-fit C keeping the CV-calibrated per-sample regularization."""
@@ -1912,7 +1858,8 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 return list(splitter.split(np.zeros((len(idx), 1)), y[idx], groups_sub))
         if time is not None and len(idx) >= 4:
             return list(TimeSeriesSplit(n_splits=min(3, len(idx) - 1)).split(idx))
-        return 3
+        splitter = StratifiedKFold(3) if self.task == "classification" else KFold(3)
+        return list(splitter.split(idx, y[idx]))
 
 
 def stability_select(

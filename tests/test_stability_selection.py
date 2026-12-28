@@ -8,7 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.exceptions import NotFittedError
-from sklearn.metrics import get_scorer
+from sklearn.linear_model import ElasticNet, Lasso
+from sklearn.metrics import get_scorer, mean_squared_error
+from sklearn.preprocessing import StandardScaler
 
 import sift
 import sift.stability as stability_module
@@ -498,53 +500,84 @@ def test_tune_threshold_refits_selection_inside_each_outer_fold(monkeypatch):
     assert results.loc[0, "n_finite"] == 3
 
 
-def test_find_alpha_uses_fold_local_preprocessing_pipeline(monkeypatch):
-    captured = {}
+@pytest.mark.parametrize("ratio", [1.0, 0.5])
+def test_alpha_path_matches_weighted_fold_local_fits(ratio):
+    rng = np.random.default_rng(21)
+    X = rng.normal(size=(120, 5))
+    y = 2.0 * X[:, 0] - X[:, 1] + rng.normal(size=len(X))
+    weights = rng.lognormal(size=len(X))
+    X[::5, 0] = np.nan
+    train, val = X[:80], X[80:]
+    means = np.ma.average(np.ma.masked_invalid(train), axis=0, weights=weights[:80])
+    train = np.where(np.isnan(train), means, train)
+    val = np.where(np.isnan(val), means, val)
+    scaler = StandardScaler().fit(train, sample_weight=weights[:80])
+    alphas = np.array([0.01, 0.1, 0.5])
+    expected = []
+    for alpha in alphas:
+        model = (
+            Lasso(alpha=alpha, tol=1e-10) if ratio == 1.0
+            else ElasticNet(alpha=alpha, l1_ratio=ratio, tol=1e-10)
+        )
+        model.fit(scaler.transform(train), y[:80], sample_weight=weights[:80])
+        pred = model.predict(scaler.transform(val))
+        expected.append(mean_squared_error(y[80:], pred, sample_weight=weights[80:]))
 
-    class FakeSearch:
-        def __init__(self, estimator, **kwargs):
-            captured["steps"] = [name for name, _ in estimator.steps]
-            captured["kwargs"] = kwargs
-            self.best_params_ = {"model__alpha": 0.25}
-
-        def fit(self, X_fit, y_fit, **fit_params):
-            captured["X"] = np.asarray(X_fit)
-            captured["fit_params"] = fit_params
-            return self
-
-    monkeypatch.setattr(stability_module, "GridSearchCV", FakeSearch)
-    X = np.arange(24, dtype=float).reshape(12, 2)
-    X[3, 0] = np.nan
-    y = np.arange(12, dtype=float)
-    weights = np.ones(12)
-    selector = StabilitySelector(
-        alpha=None, alpha_rule="best", n_jobs=1, random_state=0, verbose=False
+    scores = StabilitySelector(l1_ratio=ratio)._alpha_fold_scores(
+        X[:80], y[:80], weights[:80], X[80:], y[80:], weights[80:], alphas
     )
-    alpha = selector._find_alpha(X, y, weights)
-    assert alpha == 0.25
-    assert captured["steps"] == ["imputer", "scaler", "model"]
-    assert np.isnan(captured["X"]).any()
-    assert "model__sample_weight" in captured["fit_params"]
+    np.testing.assert_allclose(-scores, expected, rtol=1e-7)
+
+
+@pytest.mark.parametrize("task", ["regression", "classification"])
+def test_alpha_search_scores_the_high_weight_signal(task):
+    rng = np.random.default_rng(34)
+    X = rng.normal(size=(600, 4))
+    positive = np.arange(len(X)) % 5 == 0
+    y = np.where(positive, X[:, 0], -X[:, 0]) + rng.normal(scale=0.15, size=len(X))
+    weights = np.where(positive, 16.0, 1.0)
+    target = y if task == "regression" else y > 0
+    fit = StabilitySelector(task=task, n_bootstrap=20).fit(X, target, sample_weight=weights)
+    assert fit.selection_frequencies_[0] == 1.0
+    if task == "regression":
+        # Independent three-fold fits choose grid point 23 on the weighted scale.
+        scale = np.sqrt(np.average((y - np.average(y, weights=weights))**2, weights=weights))
+        assert fit.alpha_ == pytest.approx(scale * np.logspace(-4, 0, 30)[23])
+
+
+@pytest.mark.parametrize("alpha, ratio", [(None, 1.0), (0.1, 0.5)])
+def test_zero_weight_outliers_match_dropping_rows(alpha, ratio):
+    rng = np.random.default_rng(8)
+    X = rng.normal(size=(500, 8))
+    y = 1.5 * X[:, 0] + 0.3 * rng.normal(size=len(X))
+    weights = np.ones(len(X))
+    weights[-50:] = 0
+    X[-50:, 0] = y[-50:] = 1000
+    options = dict(n_bootstrap=15, alpha=alpha, l1_ratio=ratio)
+    dropped = StabilitySelector(**options).fit(X[:-50], y[:-50])
+    weighted = StabilitySelector(**options).fit(X, y, sample_weight=weights)
+    assert weighted.alpha_ == dropped.alpha_
+    assert weighted.selection_frequencies_[0] == 1.0
+    np.testing.assert_array_equal(weighted.coef_bootstrap_, dropped.coef_bootstrap_)
+
+
+def test_unit_weights_match_unweighted_with_single_class_first_time_fold():
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(120, 5))
+    time = np.arange(len(X))
+    y = time > 51
+    options = dict(task="classification", n_bootstrap=3)
+    plain = StabilitySelector(**options).fit(X, y, time=time)
+    weighted = StabilitySelector(**options).fit(X, y, sample_weight=np.ones(len(X)), time=time)
+    assert weighted.alpha_ == plain.alpha_
+    np.testing.assert_array_equal(weighted.coef_bootstrap_, plain.coef_bootstrap_)
 
 
 def test_one_se_alpha_rule_prefers_stronger_regularization():
-
-    class Search:
-        best_params_ = {"model__alpha": 0.1}
-        n_splits_ = 4
-        cv_results_ = {
-            "mean_test_score": [-1.02, -1.0, -1.015, -1.2],
-            "std_test_score": [0.02, 0.08, 0.02, 0.01],
-            "params": [
-                {"model__alpha": 0.05},
-                {"model__alpha": 0.1},
-                {"model__alpha": 0.2},
-                {"model__alpha": 0.4},
-            ],
-        }
-
-    chosen = StabilitySelector._one_se_parameter(Search(), "model__alpha", prefer="larger")
-    assert chosen == 0.2
+    alphas = np.array([0.05, 0.1, 0.2, 0.4])
+    scores = np.array([[-1.02, -0.92, -1.015, -1.2], [-1.02, -1.08, -1.015, -1.2]])
+    assert StabilitySelector()._select_alpha(alphas, scores) == 0.2
+    assert StabilitySelector(alpha_rule="best")._select_alpha(alphas, scores) == 0.1
 
 
 def test_stability_regression_wrapper_returns_up_to_k_without_padding():
