@@ -38,6 +38,11 @@ from sift.estimators.joint_mi import (
     quantile_bin_matrix,
 )
 from sift.estimators.relevance import CLASSIFICATION_BLOCK_SIZE, f_classif, ks_classif
+from sift.selection.loops import (
+    _mrmr_loop_blas,
+    _mrmr_loop_serial_conditioned,
+    _standardize_columns_weighted,
+)
 from sift.selection.panel import build_candidate_panel, local_corr_panel
 
 
@@ -577,6 +582,22 @@ def test_classic_mrmr_weighted_process_and_blas_match_serial():
     processes = select_mrmr(X, y, n_jobs=2, mrmr_backend="processes", **kwargs)
     assert blas == serial
     assert processes == serial
+
+
+@pytest.mark.parametrize("formula", ["quotient", "difference"])
+def test_classic_mrmr_weighted_gram_matches_conditioned_serial(formula):
+    rng = np.random.default_rng(41)
+    w = np.linspace(0.25, 1.75, 512)
+    Z = _standardize_columns_weighted(rng.normal(size=(len(w), 96)), w)
+    relevance = rng.random(Z.shape[1])
+    include = np.array([7, 2])
+    args = (Z, relevance, 80, formula == "quotient", w)
+    expected = _mrmr_loop_serial_conditioned(*args, preselected=include, eligible=None)
+
+    for array in (Z, relevance, w, include):
+        array.flags.writeable = False
+    actual = _mrmr_loop_blas(*args, preselected=include)
+    np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.filterwarnings("ignore:Gaussian mRMR:UserWarning")

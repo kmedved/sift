@@ -360,8 +360,8 @@ def _mrmr_loop_blas(
     preselected: np.ndarray | None = None,
     eligible: np.ndarray | None = None,
 ) -> np.ndarray:
-    """mRMR loop using BLAS matrix-vector redundancy updates."""
-    n, p = Z.shape
+    """Use BLAS matvecs for short paths and a weighted Gram for long ones."""
+    p = Z.shape[1]
     is_selected = np.zeros(p, dtype=bool)
     if eligible is None:
         eligible_mask = np.ones(p, dtype=bool)
@@ -377,11 +377,24 @@ def _mrmr_loop_blas(
     selected = np.empty(k, dtype=np.int64)
     red_sum = np.zeros(p, dtype=np.float64)
     w_sum = float(w.sum())
+    # Amortize the full product over at least 64 picks and a fifth of the
+    # pool. Bound the float64 Gram to 32 MiB and the weighted copy to 512 MiB.
+    gram = None
+    if k >= 64 and 5 * k >= p and p <= 2048 and Z.nbytes <= 512 * 1024**2:
+        Zw = Z * np.sqrt(w / w_sum)[:, None]
+        gram = Zw.T @ Zw
+        del Zw
+        np.abs(gram, out=gram)
+
+    def redundancy(last: int) -> np.ndarray:
+        if gram is not None:
+            return gram[:, last]
+        return np.abs(Z.T @ (w * Z[:, last]) / w_sum)
+
     n_pre = int(np.sum(is_selected))
     if n_pre:
         for last in np.flatnonzero(is_selected):
-            weighted_last = w * Z[:, int(last)]
-            new_red = np.abs(Z.T @ weighted_last / w_sum)
+            new_red = redundancy(int(last))
             mask = ~is_selected
             red_sum[mask] += new_red[mask]
         mean_red = red_sum / n_pre
@@ -410,8 +423,7 @@ def _mrmr_loop_blas(
 
     for t in range(1, k):
         last = int(selected[t - 1])
-        weighted_last = w * Z[:, last]
-        new_red = np.abs(Z.T @ weighted_last / w_sum)
+        new_red = redundancy(last)
 
         mask = ~is_selected
         red_sum[mask] += new_red[mask]
