@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Literal
 
 import numpy as np
@@ -13,6 +14,7 @@ from sift._numba import njit_optional_cache
 
 _MAX_EXACT_FLOAT_INTEGER = float(2**53 - 1)
 _MAX_REPLICATION_COUNT = np.iinfo(np.uint8).max
+_DENSE_MAX_STATES = 200_000
 
 
 def _weighted_entropy_from_codes(
@@ -21,7 +23,7 @@ def _weighted_entropy_from_codes(
     *,
     n_states: int | None = None,
     w_sum: float | None = None,
-    dense_max_states: int = 200_000,
+    dense_max_states: int = _DENSE_MAX_STATES,
 ) -> tuple[float, int]:
     """Plug-in weighted entropy and occupied-cell count for integer codes."""
     codes_i = np.asarray(codes, dtype=np.int64).ravel()
@@ -42,9 +44,60 @@ def _weighted_entropy_from_codes(
         counts = np.bincount(inv, weights=w)
 
     p = counts / w_sum
-    mask = p > 1e-12
-    entropy = float(-(p[mask] * np.log(p[mask])).sum())
+    entropy = _entropy_from_probabilities(p[p > 1e-12])
     return entropy, int(np.count_nonzero(counts > 0.0))
+
+
+@njit_optional_cache(cache=True)
+def _pack_probabilities(cells: np.ndarray, w_sum: float) -> tuple[int, int]:
+    """Pack probabilities above 1e-12 in place; return their count and occupied cells."""
+    packed = 0
+    occupied = 0
+    for c in range(cells.shape[0]):
+        if cells[c] > 0.0:
+            occupied += 1
+        prob = cells[c] / w_sum
+        if prob > 1e-12:
+            cells[packed] = prob
+            packed += 1
+    return packed, occupied
+
+
+@njit_optional_cache(cache=True)
+def _joint_cell_probabilities(
+    f: np.ndarray,
+    s: np.ndarray,
+    y: np.ndarray,
+    w: np.ndarray,
+    w_sum: float,
+    n_bins: int,
+    n_y_bins: int,
+    fs: np.ndarray,
+    fsy: np.ndarray,
+) -> tuple[int, int, int, int]:
+    """Fill ``fs``/``fsy`` with the (f, s) and (f, s, y) cell probabilities.
+
+    Weights are accumulated in row order, so every cell total is bit-identical
+    to ``np.bincount``. Returns ``_pack_probabilities`` for ``fs`` then
+    ``fsy``; a leading -1 means ``f`` has a code outside ``[0, n_bins)``.
+    """
+    fs[:] = 0.0
+    fsy[:] = 0.0
+    for i in range(f.shape[0]):
+        f_i = f[i]
+        if f_i < 0 or f_i >= n_bins:
+            return -1, 0, -1, 0
+        cell = f_i * n_bins + s[i]
+        fs[cell] += w[i]
+        fsy[cell * n_y_bins + y[i]] += w[i]
+
+    n_fs, k_fs = _pack_probabilities(fs, w_sum)
+    n_fsy, k_fsy = _pack_probabilities(fsy, w_sum)
+    return n_fs, k_fs, n_fsy, k_fsy
+
+
+def _entropy_from_probabilities(p: np.ndarray) -> float:
+    return float(-(p * np.log(p)).sum())
 
 
 def _miller_madow_mi(
@@ -117,6 +170,61 @@ def _canonical_binned_weights(
     return edge_weights, entropy_weights, w_sum, n_eff
 
 
+def _binned_joint_mi_scores(
+    f_columns: Iterable[np.ndarray],
+    m: int,
+    s_binned: np.ndarray,
+    y_binned: np.ndarray,
+    entropy_w: np.ndarray,
+    w_sum: float,
+    n_eff: float,
+    n_bins: int,
+    n_y_bins: int,
+) -> np.ndarray:
+    """Corrected I(f, s; y) for each of ``m`` binned candidate columns."""
+    s_binned = np.asarray(s_binned, dtype=np.int64)
+    y_binned = np.asarray(y_binned, dtype=np.int64)
+    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
+
+    fs_states = n_bins * n_bins
+    fsy_states = fs_states * n_y_bins
+    # The kernel indexes cells directly, so it needs aligned, in-range codes.
+    use_kernel = (
+        fsy_states <= _DENSE_MAX_STATES
+        and s_binned.shape == y_binned.shape == entropy_w.shape
+        and s_binned.min() >= 0
+        and s_binned.max() < n_bins
+        and y_binned.min() >= 0
+        and y_binned.max() < n_y_bins
+    )
+    if use_kernel:
+        fs = np.empty(fs_states, dtype=np.float64)
+        fsy = np.empty(fsy_states, dtype=np.float64)
+
+    scores = np.empty(m, dtype=np.float64)
+    for ci, f_binned in enumerate(f_columns):
+        n_fs = -1
+        if use_kernel and f_binned.dtype.kind == "i":
+            n_fs, k_fs, n_fsy, k_fsy = _joint_cell_probabilities(
+                f_binned, s_binned, y_binned, entropy_w, w_sum, n_bins, n_y_bins, fs, fsy
+            )
+        if n_fs >= 0:
+            fs_stats = _entropy_from_probabilities(fs[:n_fs]), k_fs
+            fsy_stats = _entropy_from_probabilities(fsy[:n_fsy]), k_fsy
+        else:
+            fs_binned = f_binned * n_bins + s_binned
+            fsy_binned = fs_binned * n_y_bins + y_binned
+            fs_stats = _weighted_entropy_from_codes(
+                fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum
+            )
+            fsy_stats = _weighted_entropy_from_codes(
+                fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum
+            )
+        scores[ci] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
+
+    return scores
+
+
 def binned_joint_mi(
     selected: np.ndarray,
     candidates: np.ndarray,
@@ -148,25 +256,17 @@ def binned_joint_mi(
         y_binned = _quantile_bin_for_weights(y, n_bins, edge_w)
         n_y_bins = n_bins
 
-    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
-
-    fs_states = n_bins * n_bins
-    fsy_states = fs_states * n_y_bins
-
-    scores = np.empty(p, dtype=np.float64)
-
-    for j in range(p):
-        f_binned = _quantile_bin_for_weights(candidates[:, j], n_bins, edge_w)
-
-        fs_binned = f_binned * n_bins + s_binned
-        fsy_binned = fs_binned * n_y_bins + y_binned
-
-        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
-
-        scores[j] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
-
-    return scores
+    return _binned_joint_mi_scores(
+        (_quantile_bin_for_weights(candidates[:, j], n_bins, edge_w) for j in range(p)),
+        p,
+        s_binned,
+        y_binned,
+        entropy_w,
+        w_sum,
+        n_eff,
+        n_bins,
+        n_y_bins,
+    )
 
 
 @njit_optional_cache(cache=True)
@@ -493,26 +593,17 @@ def binned_joint_mi_indexed(
         y_binned = _quantile_bin_for_weights(y, n_bins, edge_w)
         n_y_bins = n_bins
 
-    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
-
-    fs_states = n_bins * n_bins
-    fsy_states = fs_states * n_y_bins
-
-    scores = np.empty(m, dtype=np.float64)
-
-    for ci in range(m):
-        j = int(cand_idx[ci])
-        f_binned = _quantile_bin_for_weights(X_full[:, j], n_bins, edge_w)
-
-        fs_binned = f_binned * n_bins + s_binned
-        fsy_binned = fs_binned * n_y_bins + y_binned
-
-        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
-
-        scores[ci] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
-
-    return scores
+    return _binned_joint_mi_scores(
+        (_quantile_bin_for_weights(X_full[:, j], n_bins, edge_w) for j in cand_idx),
+        m,
+        s_binned,
+        y_binned,
+        entropy_w,
+        w_sum,
+        n_eff,
+        n_bins,
+        n_y_bins,
+    )
 
 
 def binned_joint_mi_indexed_prebinned(
@@ -545,26 +636,17 @@ def binned_joint_mi_indexed_prebinned(
     if X_binned.shape[0] != s_binned.size or s_binned.size != y_binned.size:
         raise ValueError("Row mismatch between X_binned, s_binned, y_binned")
 
-    y_stats = _weighted_entropy_from_codes(y_binned, entropy_w, n_states=n_y_bins, w_sum=w_sum)
-
-    fs_states = n_bins * n_bins
-    fsy_states = fs_states * n_y_bins
-
-    scores = np.empty(m, dtype=np.float64)
-
-    for ci in range(m):
-        j = int(cand_idx[ci])
-        f_binned = X_binned[:, j]
-
-        fs_binned = f_binned * n_bins + s_binned
-        fsy_binned = fs_binned * n_y_bins + y_binned
-
-        fs_stats = _weighted_entropy_from_codes(fs_binned, entropy_w, n_states=fs_states, w_sum=w_sum)
-        fsy_stats = _weighted_entropy_from_codes(fsy_binned, entropy_w, n_states=fsy_states, w_sum=w_sum)
-
-        scores[ci] = _miller_madow_mi(fs_stats, y_stats, fsy_stats, n_eff)
-
-    return scores
+    return _binned_joint_mi_scores(
+        (X_binned[:, j] for j in cand_idx),
+        m,
+        s_binned,
+        y_binned,
+        entropy_w,
+        w_sum,
+        n_eff,
+        n_bins,
+        n_y_bins,
+    )
 
 
 def quantile_bin_matrix(
@@ -583,7 +665,8 @@ def quantile_bin_matrix(
         raise ValueError("X must be 2D")
     n, p = X.shape
     w = _validate_bin_weights(weights, n) if weights is not None else None
-    out = np.empty((n, p), dtype=np.int32)
+    # Column-major: binning and joint-MI scoring both walk whole columns.
+    out = np.empty((n, p), dtype=np.int32, order="F")
     for j in range(p):
         out[:, j] = _quantile_bin_for_weights(X[:, j], n_bins, w)
     return out
@@ -607,7 +690,7 @@ def quantile_bin_matrix_indexed(
     n = X_full.shape[0]
     m = cand_idx.size
     w = _validate_bin_weights(weights, n) if weights is not None else None
-    out = np.empty((n, m), dtype=np.int32)
+    out = np.empty((n, m), dtype=np.int32, order="F")
     for i, j in enumerate(cand_idx):
         out[:, i] = _quantile_bin_for_weights(X_full[:, int(j)], n_bins, w)
     return out
@@ -831,6 +914,19 @@ def _weighted_percentile(
     )
 
 
+@njit_optional_cache(cache=True)
+def _smallest_integer_denominator(ratios: np.ndarray) -> int:
+    """Smallest denominator in 1..64 making every ratio near-integer, else 0."""
+    for denominator in range(1, 65):
+        for ratio in ratios:
+            scaled = ratio * denominator
+            if not abs(scaled - np.rint(scaled)) <= 1e-7 * max(1.0, abs(scaled)):
+                break
+        else:
+            return denominator
+    return 0
+
+
 def _frequency_atomic_mass(weights: np.ndarray) -> float | None:
     """Return a scale-free row quantum for simple rational weight ratios."""
     minimum = float(np.min(weights))
@@ -839,13 +935,8 @@ def _frequency_atomic_mass(weights: np.ndarray) -> float | None:
     ratios = np.asarray(weights, dtype=np.float64) / minimum
     if not np.isfinite(ratios).all():
         return None
-    for denominator in range(1, 65):
-        scaled = ratios * denominator
-        nearest = np.rint(scaled)
-        tolerance = 1e-7 * np.maximum(1.0, np.abs(scaled))
-        if np.all(np.abs(scaled - nearest) <= tolerance):
-            return minimum / denominator
-    return None
+    denominator = _smallest_integer_denominator(ratios)
+    return minimum / denominator if denominator else None
 
 
 def _quantile_bin(
