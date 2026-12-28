@@ -37,11 +37,17 @@ from sift.estimators.joint_mi import (
     ksg_joint_mi,
     quantile_bin_matrix,
 )
-from sift.estimators.relevance import CLASSIFICATION_BLOCK_SIZE, f_classif, ks_classif
+from sift.estimators.relevance import (
+    CLASSIFICATION_BLOCK_SIZE,
+    f_classif,
+    f_regression,
+    ks_classif,
+)
 from sift.selection.loops import (
     _mrmr_loop_blas,
     _mrmr_loop_serial_conditioned,
     _standardize_columns_weighted,
+    distinct_first_candidates,
 )
 from sift.selection import auto_k_xfit, panel as panel_module
 from sift.selection.panel import (
@@ -373,13 +379,81 @@ def test_cefsplus_considers_every_column_up_to_2000():
     pruned = select_cefsplus(X, y, k=5, corr_prune=0.9)
     assert len(pruned) == 2 and "weak" in pruned
 
-    # Other selectors keep max(5 * k, 250).
-    for selector in (select_mrmr, select_jmi, select_jmim):
-        for estimator in ("gaussian", "r2" if selector is not select_mrmr else "classic"):
-            kwargs = {"task": "regression", "estimator": estimator, "return_result": True}
-            result = selector(X, y, k=5, **kwargs)
+    # Classic mRMR shares the default; the other selectors keep max(5 * k, 250).
+    kwargs = {"task": "regression", "return_result": True}
+    mrmr = select_mrmr(X, y, k=5, **kwargs)
+    assert "weak" in mrmr.selected_features
+    assert mrmr.selector_metadata["top_m"] == 2000
+    assert mrmr.selected_features == select_mrmr(X, y, k=5, task="regression", top_m=X.shape[1])
+    assert "weak" not in select_mrmr(X, y, k=5, task="regression", top_m=250)
+    for selector, estimators in (
+        (select_mrmr, ("gaussian",)),
+        (select_jmi, ("gaussian", "r2", "binned", "ksg")),
+        (select_jmim, ("gaussian", "r2", "binned", "ksg")),
+    ):
+        for estimator in estimators:
+            result = selector(X, y, k=5, estimator=estimator, **kwargs)
             assert result.selector_metadata["top_m"] == 250
             assert "weak" not in result.selected_features
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("task", ["regression", "classification"])
+@pytest.mark.parametrize("formula", ["quotient", "difference"])
+def test_classic_mrmr_wide_screen_takes_distinct_columns_first(
+    monkeypatch, formula, task, weighted
+):
+    monkeypatch.setattr(panel_module, "AUTO_SCREEN_WIDTH", 20)
+    monkeypatch.setattr(panel_module, "_AUTO_SCREEN_CHUNK", 7)
+    X, y, w = _near_copy_data()
+    X["constant"] = 1.0  # no relevance, so it never takes a slot
+    if not weighted:
+        w = np.ones(len(y))
+    if task == "classification":
+        y = (y > np.median(y)).astype(int)
+    relevance = (f_classif if task == "classification" else f_regression)(X.to_numpy(), y, w)
+    cov = np.cov(X.to_numpy()[:, :-1], rowvar=False, aweights=w)
+    R = cov / np.sqrt(np.outer(np.diag(cov), np.diag(cov)))
+    options = {"task": task, "formula": formula, "sample_weight": w if weighted else None}
+    names = np.asarray(X.columns)
+    config = sift.AutoKConfig(
+        k_method="evaluate", strategy="time_holdout", max_k=8, min_k=1
+    )
+    auto = {"k": "auto", "time": np.arange(len(y)), "auto_k_config": config}
+
+    for include, dropped in (([], []), ([1], []), ([1], [0, 7, 30])):
+        pool = np.setdiff1d(np.arange(X.shape[1] - 1), include + dropped)
+        screened = _distinct_first_reference(R, relevance, 20, pool, include)
+        assert set(screened) != set(pool[np.argsort(-relevance[pool], kind="stable")][:20])
+        forced = {"include": list(names[include])} if include else {}
+        limited = {"candidates": list(names[pool])} if dropped else {}
+        for k in ({"k": 8}, auto):
+            assert select_mrmr(X, y, **k, **options, **forced, **limited) == select_mrmr(
+                X, y, **k, **options, **forced, candidates=list(names[screened]), top_m=99
+            )
+
+
+def test_classic_mrmr_wide_screen_keeps_blocks_whole_and_at_least_k_of_them(monkeypatch):
+    monkeypatch.setattr(panel_module, "AUTO_SCREEN_WIDTH", 10)
+    X, y, _ = _near_copy_data()
+    w = np.ones(len(y))
+    relevance = f_regression(X.to_numpy(), y, w)
+    blocks = [np.arange(start, start + 3) for start in range(0, X.shape[1], 3)]
+    for min_units, n_blocks in ((2, 4), (6, 6)):
+        kept = distinct_first_candidates(
+            X.to_numpy(), relevance, w, width=10, min_units=min_units,
+            include_idx=np.arange(3), candidate_idx=np.arange(3, 60), blocks=blocks,
+        )
+        assert kept.min() >= 3 and kept.max() < 60
+        assert np.unique(kept // 3, return_counts=True)[1].tolist() == [3] * n_blocks
+
+    named = {f"b{i}": list(X.columns[block]) for i, block in enumerate(blocks)}
+    result = select_mrmr(
+        X, y, k=6, task="regression", feature_blocks=named, include=["f0", "f1", "f2"],
+        return_result=True,
+    )
+    assert result.selector_metadata["n_blocks_selected"] == 6
+    assert len(result.selected_features) == 21
 
 
 def _grouped_columns(p, seed=11):
@@ -469,6 +543,9 @@ def test_cefsplus_above_2000_columns_prefers_distinct_columns():
 
     assert "x2100" in select_cefsplus(X, y, k=5, cache=cache)
     assert "x2100" not in select_cefsplus(X, y, k=5, cache=cache, top_m=2000)
+    y_mrmr = y + 0.3 * base[:, 1]  # still outranked, but clear of its redundancy
+    assert "x2100" in select_mrmr(X, y_mrmr, k=5, task="regression")
+    assert "x2100" not in select_mrmr(X, y_mrmr, k=5, task="regression", top_m=2000)
     # Stored proxies come from the same 2,000-column panel.
     result = select_cefsplus(X, y, k=5, cache=cache, return_result=True, store_proxies=True)
     proxies = sift.as_result(result).proxies_at(result.selected_indices[0], r_min=0.0)

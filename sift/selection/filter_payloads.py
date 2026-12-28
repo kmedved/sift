@@ -88,7 +88,7 @@ from sift.selection.conditioning import (
     no_variation_include_template,
     require_supported_auto_k,
 )
-from sift.selection.loops import jmi_select, mrmr_select
+from sift.selection.loops import distinct_first_candidates, jmi_select, mrmr_select
 from sift.selection.panel import (
     CorrPrune,
     build_candidate_panel,
@@ -159,7 +159,7 @@ def make_fixed_classic(path_func: ClassicPath) -> Callable[["FilterContext"], Se
     def fixed_classic(ctx: "FilterContext") -> SelectionPayload:
         prep = _prepare_xy_classic(ctx)
         k = int(ctx.k)
-        top_m = _default_top_m(_kw(ctx, "top_m"), k)
+        top_m = _classic_top_m(ctx, k)
         if _kw(ctx, "verbose"):
             logger.info(
                 f"{ctx.spec.display_name} classic: selecting {k} features from "
@@ -217,7 +217,7 @@ def make_auto_classic(path_func: ClassicPath) -> Callable[["FilterContext"], Sel
         assert ctx.auto_k_config is not None
         prep = _prepare_xy_classic(ctx)
         max_k = int(ctx.auto_k_config.max_k)
-        top_m = _default_top_m(_kw(ctx, "top_m"), max_k)
+        top_m = _classic_top_m(ctx, max_k)
         if _kw(ctx, "verbose"):
             logger.info(
                 f"{ctx.spec.display_name} classic auto-k: building path to {max_k} "
@@ -1339,6 +1339,20 @@ def _cache_for_gaussian(
 
 def _mrmr_classic_path(ctx: "FilterContext", prep: ClassicPrepared, k: int, top_m: int) -> np.ndarray:
     rel = _compute_relevance(prep.X_arr, prep.y_arr, prep.w, ctx.request.task, _kw(ctx, "relevance"))
+    include_idx = _include_indices(ctx)
+    candidate_idx = _candidate_indices(ctx)
+    blocks = _block_member_arrays(ctx)
+    if _kw(ctx, "top_m") is None:
+        candidate_idx = distinct_first_candidates(
+            prep.X_arr,
+            rel,
+            prep.w,
+            width=top_m,
+            min_units=k,
+            include_idx=include_idx,
+            candidate_idx=candidate_idx,
+            blocks=blocks,
+        )
     return mrmr_select(
         prep.X_arr,
         rel,
@@ -1349,9 +1363,9 @@ def _mrmr_classic_path(ctx: "FilterContext", prep: ClassicPrepared, k: int, top_
         n_jobs=ctx.n_jobs,
         mrmr_backend=ctx.mrmr_backend,
         callback=ctx.request.callback,
-        include_idx=_include_indices(ctx),
-        candidate_idx=_candidate_indices(ctx),
-        blocks=_block_member_arrays(ctx),
+        include_idx=include_idx,
+        candidate_idx=candidate_idx,
+        blocks=blocks,
     )
 
 
@@ -1486,6 +1500,14 @@ def _encode_categoricals_for_selector(
 
 def _default_top_m(top_m: Optional[int], k: int) -> int:
     return max(max(5 * k, 250) if top_m is None else int(top_m), int(k))
+
+
+def _classic_top_m(ctx: "FilterContext", k: int) -> int:
+    """Classic mRMR shares the automatic CEFS+ width; JMI and JMIM keep theirs."""
+    top_m = _kw(ctx, "top_m")
+    if ctx.spec.selector != "mrmr":
+        return _default_top_m(top_m, k)
+    return resolve_cefsplus_screen(top_m, None, k)[0]
 
 
 def _gaussian_screen(ctx: "FilterContext", method: str, k: int) -> tuple[int, CorrPrune]:

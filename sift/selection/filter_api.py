@@ -391,8 +391,9 @@ def select_mrmr(
     selected set rather than penalizing pairwise redundancy, which is the
     regime in which mRMR can promote a low-relevance, low-redundancy noise
     column.  With defaults it runs the classic estimator with F-test
-    relevance, screens to ``max(5 * k, 250)`` candidates, subsamples 50,000
-    rows with seed 0, logs progress, and returns a plain ``list[str]``.
+    relevance, considers up to 2,000 candidate columns (see ``top_m``),
+    subsamples 50,000 rows with seed 0, logs progress, and returns a plain
+    ``list[str]``.
 
     Parameters
     ----------
@@ -494,8 +495,19 @@ def select_mrmr(
         ``relevance / mean_redundancy``, ``"difference"`` scores
         ``relevance - mean_redundancy``.
     top_m : int or None, default None
-        Candidate screen applied before the greedy loop.  ``None`` means
-        ``max(5 * k, 250)``; the effective value is never below ``k``.
+        Candidate screen applied before the greedy loop.  With
+        ``estimator="classic"``, ``None`` is automatic: up to 2,000 candidate
+        columns, all of them compete.  Above that, 2,000 do, taken in order of
+        relevance: first the distinct columns, skipping any whose absolute
+        correlation with an already kept or ``include`` column is at least
+        0.98, then the best-ranked skipped ones if slots remain.  Automatic
+        screening keeps ``feature_blocks`` whole, so it can pass 2,000 columns
+        to finish a block or reach ``k`` blocks.  An integer keeps just the
+        ``top_m`` most relevant features; ``max(5 * k, 250)`` (``max_k`` in
+        place of ``k`` for auto-k) was the classic default through 2.3 and is
+        still what ``None`` means with ``estimator="gaussian"``.  Either way
+        the screen is never narrower than ``k``, and ``include`` columns do
+        not use it up.
     cat_features : list of str or None, default None
         Categorical columns to encode.  ``None`` with a DataFrame ``X`` means
         every object, category, and string column.
