@@ -133,6 +133,27 @@ def test_include_conditions_path_keeps_k_discoveries_and_conditional_objective()
     assert set(blocked[:2]) == {"f0", "f1"}
 
 
+def test_weighted_restricted_path_with_include_and_duplicate_matches_oracle():
+    X, Y = _shared_signal_frame(p=6, q=5)
+    X["f5"] = X["f0"]
+    weights = np.linspace(0.5, 1.5, len(X))
+    weights[::5] = 0.0
+    cache = build_cache(X, sample_weight=weights, subsample=None, compute_Rxx=True)
+    names, indices, objective = select_cached(
+        cache, Y, k=4, include=["f3"], candidates=["f0", "f2", "f5"],
+        return_indices=True, return_objective=True,
+    )
+    assert names == ["f3", "f0", "f2", "f5"]
+    panel = build_candidate_panel(cache, Y, k=4)
+    local = np.argsort(panel.original)[indices]
+    baseline = _joint_mi_oracle(panel.R, panel.C, panel.Ryy, local[:1])
+    expected = [
+        _joint_mi_oracle(panel.R, panel.C, panel.Ryy, local[:i]) - baseline
+        for i in range(2, len(local) + 1)
+    ]
+    np.testing.assert_allclose(objective, expected, rtol=0.0, atol=1e-10)
+
+
 def test_collinear_targets_rejected_with_drop_or_combine_guidance():
     X, Y = _shared_signal_frame(q=2)
     Y[:, 1] = Y[:, 0]
