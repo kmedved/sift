@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import numpy as np
 
@@ -122,6 +122,32 @@ def _permuted_block_order(
     if np.array_equal(block_order, np.arange(len(blocks))):
         block_order = np.roll(block_order, 1)
     return np.concatenate([blocks[int(i)] for i in block_order])
+
+
+def _grouped_circular_shift(
+    group_info: dict[Any, np.ndarray],
+) -> Callable[[np.ndarray, np.random.Generator], np.ndarray]:
+    """Prepare a reusable circular shift for multiple time-ordered groups."""
+    sizes = np.fromiter(map(len, group_info.values()), dtype=np.intp)
+    # [0, 1) fixes singletons without advancing the generator. All other
+    # groups draw from [1, size) in the original group iteration order.
+    lower = (sizes > 1).astype(np.intp)
+    order = np.concatenate(list(group_info.values()))
+
+    # Map each original row to its group and offset in the packed time order.
+    positions = np.empty_like(order)
+    positions[order] = np.arange(order.size)
+    groups = np.repeat(np.arange(sizes.size), sizes)[positions]
+    starts = (sizes.cumsum() - sizes)[groups]
+    offsets = positions - starts
+    lengths = sizes[groups]
+
+    def shift(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        shifts = rng.integers(lower, sizes)
+        sources = starts + (offsets - shifts[groups]) % lengths
+        return x[order[sources]]
+
+    return shift
 
 
 def permute_array(

@@ -510,3 +510,32 @@ def test_weighted_permutation_drops_match_forced_pair_swaps():
     assert result.baseline_score == 0.0
     expected = np.average([4.0, 4.0, 25.0, 25.0], weights=w)
     np.testing.assert_allclose(result.importances_, [[expected] * 3, [0.0] * 3])
+
+
+def test_grouped_circular_drops_match_seeded_rolls_with_ties_and_singleton():
+    X = np.arange(10.0)[:, None]
+    y = X[:, 0].copy()
+    weights = np.array([2, 1, 0, 1, 1, 1, 1, 1, 1, 1])
+    model = LinearRegression().fit(X, y)
+    result = permutation_importance(
+        model,
+        X,
+        y,
+        sample_weight=weights,
+        groups=[3, 1, 3, 2, 1, 3, 1, 3, 1, 3],
+        time=[4, 2, 3, 7, 0, 1, 2, 2, 1, 1],
+        n_repeats=4,
+        random_state=17,
+        return_result=True,
+    )
+
+    expected = []
+    for seed in np.random.default_rng(17).integers(0, 2**31, size=4):
+        rng = np.random.default_rng(seed)
+        shifted = X.copy()
+        # Stable time order within labels 1 and 3. Label 2 consumes no draw.
+        for rows in ([4, 8, 1, 6], [5, 9, 7, 2, 0]):
+            shifted[rows] = np.roll(X[rows], rng.integers(1, len(rows)), axis=0)
+        loss = np.average((y - model.predict(shifted)) ** 2, weights=weights)
+        expected.append(result.baseline_score + loss)
+    np.testing.assert_array_equal(result.importances_[0], expected)
