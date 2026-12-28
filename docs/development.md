@@ -341,7 +341,7 @@ git diff --check
 ```
 
 Release tags must match `v` plus the release version. The latest published tag
-is `v2.2.0` (2026-12-27); later source stays untagged until the next release.
+is `v2.3.0` (2026-12-27); later source stays untagged until the next release.
 The release workflow verifies the exact wheel it attaches to the existing GitHub
 Release. There is no publication step and no package index: releasing SIFT means
 creating a GitHub Release with the checked source and wheel distributions

@@ -1,4 +1,4 @@
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 from sift._logging import set_verbosity
 from sift.api import (

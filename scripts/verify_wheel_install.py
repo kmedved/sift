@@ -66,8 +66,8 @@ def main() -> None:
         raise SystemExit("installed select_cached changed return_result default")
     if inspect.signature(sift.StabilitySelector).parameters["penalty"].default is not None:
         raise SystemExit("installed StabilitySelector changed penalty default")
-    if len(fields(sift.AutoKConfig)) != 49:
-        raise SystemExit("installed AutoKConfig changed its pinned 49-field storage")
+    if len(fields(sift.AutoKConfig)) != 50:
+        raise SystemExit("installed AutoKConfig changed its pinned 50-field storage")
     predictive = sift.AutoKConfig.predictive(
         strategy="group_cv",
         rule="one_se",
