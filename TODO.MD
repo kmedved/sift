@@ -4,7 +4,9 @@ Current state and open work. Delivered work lives in `docs/release-notes.md`.
 
 ## Version and release state
 
-- `v2.2.0` (2026-12-27) is the latest GitHub release: entity-level resampling
+- `v2.3.0` (2026-12-27) is the latest GitHub release: CEFS+ considers up to
+  2,000 candidate columns when `top_m` is unset (#170), plus 38 fixes, speedups
+  and opt-in additions (#132–#169). `v2.2.0` (2026-12-27): entity-level resampling
   (#123), bias-corrected binned JMI/JMIM (#124), cluster-robust `k="auto"`
   with `groups` (#129), `corr_prune` refill (#122), exact two-way `within`
   (#128), CatBoost temporal-column rejection (#130) and faster kernels
