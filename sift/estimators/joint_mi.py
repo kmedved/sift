@@ -12,6 +12,7 @@ from sift._numba import njit_optional_cache
 
 
 _MAX_EXACT_FLOAT_INTEGER = float(2**53 - 1)
+_MAX_REPLICATION_COUNT = np.iinfo(np.uint8).max
 
 
 def _weighted_entropy_from_codes(
@@ -75,9 +76,9 @@ def _canonical_binned_weights(
     converted to their primitive counts so entropy accumulation is stable and
     agrees with the documented common-factor reduction policy.
 
-    The sample size used for bias correction is the total primitive count for
-    frequency-like weights, which matches the equivalent replicated rows, and
-    the Kish effective size ``sum(w)^2 / sum(w^2)`` for all other weights.
+    For bias correction, use the total only when the detected primitive
+    counts fit in one byte per row. Otherwise use Kish effective size
+    ``sum(w)^2 / sum(w^2)`` so fine rounding grids do not imply extra rows.
     """
     raw = np.asarray(weights, dtype=np.float64).ravel()
     if raw.size != n:
@@ -94,10 +95,11 @@ def _canonical_binned_weights(
     if atomic_mass is not None:
         ratios = edge_weights[positive] / atomic_mass
         nearest = np.rint(ratios)
+        max_count = float(nearest.max())
         counts_are_safe = (
             np.isfinite(ratios).all()
             and np.all(ratios >= 1.0)
-            and float(np.max(ratios)) <= _MAX_EXACT_FLOAT_INTEGER
+            and max_count <= _MAX_EXACT_FLOAT_INTEGER
             and np.all(
                 np.abs(ratios - nearest)
                 <= 1e-7 * np.maximum(1.0, np.abs(ratios))
@@ -106,11 +108,12 @@ def _canonical_binned_weights(
         )
         if counts_are_safe:
             entropy_weights[positive] = nearest
-            n_eff = float(nearest.sum())
-            return edge_weights, entropy_weights, n_eff, n_eff
+            if max_count <= _MAX_REPLICATION_COUNT:
+                total = float(nearest.sum())
+                return edge_weights, entropy_weights, total, total
 
-    w_sum = float(edge_weights.sum())
-    n_eff = w_sum**2 / float(np.dot(edge_weights, edge_weights))
+    w_sum = float(entropy_weights.sum())
+    n_eff = w_sum**2 / float(np.dot(entropy_weights, entropy_weights))
     return edge_weights, entropy_weights, w_sum, n_eff
 
 
