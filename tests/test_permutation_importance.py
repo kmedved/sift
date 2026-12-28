@@ -14,6 +14,7 @@ from sklearn.metrics import (
     log_loss,
     make_scorer,
     mean_squared_error,
+    r2_score,
 )
 
 import sift
@@ -443,7 +444,7 @@ def test_scoring_registry_scores_match_expected_values():
         "neg_mse": -0.022,
         "neg_rmse": -np.sqrt(0.022),
         "neg_mae": -0.14,
-        "r2": 1.0 - 0.022 / (1.04 + 1e-10),
+        "r2": 1.0 - 0.022 / 1.04,
     }
     for name, target in regression_expected.items():
         scorer = get_scoring(name)
@@ -466,6 +467,32 @@ def test_scoring_registry_scores_match_expected_values():
         assert scorer.higher_is_better is True
         result = scorer(class_model, X, y_class, w_class)
         assert result == pytest.approx(target, rel=1e-12, abs=1e-12)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-6, 1e-7])
+def test_weighted_r2_matches_sklearn_across_scales(scale):
+    y = scale * np.array([-1.0, 1.0, -1.0, 1.0])
+    y_pred = np.zeros_like(y)
+    w = np.array([1.0, 3.0, 1.0, 3.0])
+    score = get_scoring("r2")(_PredictOnlyModel(y_pred), None, y, w)
+    assert score == pytest.approx(r2_score(y, y_pred, sample_weight=w), abs=1e-12)
+
+
+@pytest.mark.parametrize("prediction, expected", [(1.0, 1.0), (0.0, 0.0)])
+def test_r2_constant_on_positive_weight_rows(prediction, expected):
+    y = np.array([1.0, 1.0, 2.0])
+    w = np.array([1.0, 2.0, 0.0])
+    model = _PredictOnlyModel(np.full_like(y, prediction))
+    assert get_scoring("r2")(model, None, y, w) == expected
+
+
+@pytest.mark.parametrize("value", [0.1, 0.3, 1e-7])
+def test_weighted_r2_constant_decimal_target(value):
+    y = np.full(3, value)
+    w = np.array([1.0, 2.0, 0.0])
+    score = get_scoring("r2")
+    assert score(_PredictOnlyModel([0.0, 1.0, 2.0]), None, y, w) == 0.0
+    assert score(_PredictOnlyModel(y), None, y, w) == 1.0
 
 
 def test_scoring_registry_neg_logloss_uses_probabilities():
