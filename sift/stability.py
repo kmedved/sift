@@ -29,7 +29,7 @@ from threadpoolctl import threadpool_limits
 from sift._logging import logger
 from sift._metadata import resolve_row_metadata
 from sift._progress import ProgressCallback, report_progress
-from sift._preprocess import ensure_weights, reject_datetime_like_features
+from sift._preprocess import ensure_weights, reject_datetime_like_features, to_numpy
 from sift._selector_compat import (
     feature_names_array,
     inverse_selected_matrix,
@@ -992,7 +992,12 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 operation="transform",
                 selected_only=True,
             )
-            return selected.values
+            values = selected.values
+            if values.dtype == object and pd.isna(values).any():
+                # Nullable columns box to an object array that keeps pd.NA,
+                # which downstream estimators cannot convert to float.
+                values = to_numpy(selected, dtype=np.float64)
+            return values
         X_arr = np.asarray(X)
         if X_arr.ndim != 2:
             raise ValueError("X must be a 2-dimensional array-like object")
@@ -1045,7 +1050,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             'feature': self.feature_names_in_,
             'frequency': self.selection_frequencies_,
             'mean_abs_coef': self.mean_abs_coef_,
-            'selected': self.selection_frequencies_ >= self.threshold
+            'selected': self._get_support_mask()
         }).sort_values('frequency', ascending=False, kind="mergesort").reset_index(drop=True)
 
     def get_support(self, indices: bool = False) -> np.ndarray:
@@ -1125,7 +1130,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             'coef_std': coef_std,
             'coef_cv': coef_cv,
             'frequency': self.selection_frequencies_,
-            'selected': self.selection_frequencies_ >= self.threshold
+            'selected': self._get_support_mask()
         }).sort_values('frequency', ascending=False).reset_index(drop=True)
 
     def tune_threshold(
@@ -1197,7 +1202,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 operation="tune_threshold",
                 selected_only=False,
             )
-            X_values = X_feature_source.to_numpy()
+            X_values = to_numpy(X_feature_source, dtype=np.float64)
             # Fold-local smart sampling still needs configured group/time
             # metadata, while scoring must remain restricted to fitted
             # features. Keep those two views separate.
@@ -1592,7 +1597,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
                 )
             feature_frame = X.iloc[:, positions]
             reject_datetime_like_features(feature_frame)
-            X = feature_frame.values
+            X = to_numpy(feature_frame, dtype=np.float32)
         else:
             reject_datetime_like_features(X)
             X = np.asarray(X)
@@ -1730,7 +1735,7 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             config=config
         )
 
-        X_out = sampled[feature_names].values.astype(np.float32)
+        X_out = to_numpy(sampled[feature_names], dtype=np.float32)
         weights_out = sampled['sample_weight'].values.astype(np.float32)
 
         if self.task == 'classification':
