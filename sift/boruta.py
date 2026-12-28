@@ -682,7 +682,11 @@ class BorutaSelector(SelectorMixin, BaseEstimator):
                 raise ValueError(
                     "input_features must have the same number of features as the fitted data"
                 )
-            if not np.array_equal(input_names, fitted_names):
+            if getattr(self, "_fit_feature_names_generated_", False):
+                # A positional fit saw no names (e.g. behind a Pipeline step that
+                # returns an ndarray), so the caller's names label the columns.
+                fitted_names = input_names
+            elif not np.array_equal(input_names, fitted_names):
                 raise ValueError("input_features is not equal to feature_names_in_")
         return fitted_names[self.get_support(indices=True)]
 

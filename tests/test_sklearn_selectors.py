@@ -228,6 +228,10 @@ def test_group_metadata_routes_through_pipeline_cross_validate():
         sift.CEFSPlusSelector(k=2, verbose=False),
         sift.CEFSPlusBinarySelector(k=2, verbose=False),
         sift.KnockoffSelector(q=0.5, verbose=False),
+        sift.BorutaSelector(max_iter=10, verbose=False),
+        sift.StabilitySelector(n_bootstrap=10, verbose=False),
+        sift.ModelSelector(Ridge(), n_features_to_select=2),
+        sift.Stabilized(sift.MRMRSelector(k=2, verbose=False)),
     ],
     ids=lambda selector: type(selector).__name__,
 )
@@ -243,14 +247,25 @@ def test_pipeline_names_survive_a_step_that_drops_dataframe_columns(selector):
     np.testing.assert_allclose(
         pipe.transform(X), StandardScaler().fit_transform(X[names]), atol=1e-12
     )
-    with pytest.raises(ValueError, match="same number of features"):
+    with pytest.raises(ValueError, match="same number of features|one name for each"):
         selector.get_feature_names_out(["a", "b"])
 
 
-def test_named_fit_still_rejects_mismatched_input_features():
+@pytest.mark.parametrize(
+    "selector",
+    [
+        sift.MRMRSelector(k=2, verbose=False),
+        sift.BorutaSelector(max_iter=10, verbose=False),
+        sift.StabilitySelector(n_bootstrap=10, verbose=False),
+        sift.ModelSelector(Ridge(), n_features_to_select=2),
+        sift.Stabilized(sift.MRMRSelector(k=2, verbose=False)),
+    ],
+    ids=lambda selector: type(selector).__name__,
+)
+def test_named_fit_still_rejects_mismatched_input_features(selector):
     X, y = _regression_frame()
-    selector = sift.MRMRSelector(k=2, verbose=False).fit(X, y)
-    with pytest.raises(ValueError, match="input_features is not equal to feature_names_in_"):
+    selector.fit(X, y)
+    with pytest.raises(ValueError, match="(is not equal to|do not match) feature_names_in_"):
         selector.get_feature_names_out(list(reversed(X.columns)))
 
 
