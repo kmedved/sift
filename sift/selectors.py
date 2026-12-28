@@ -2593,14 +2593,14 @@ class CEFSPlusBinarySelector(_BaseSelector):
         deviance path described above; ``"brier"`` delegates to the Gaussian
         CEFS+ proxy and therefore follows that route's contracts.
     top_m : int or None, default=None
-        Keep only the ``top_m`` most relevant valid candidates before the
-        greedy loop. ``None`` resolves to ``max(5 * k, 250)``, never below
-        ``k``.
+        Screen candidates before the greedy loop, with a minimum budget of
+        ``k``. ``None`` considers all finite candidates for log loss and uses
+        ``max(5 * k, 250)`` for Brier loss.
     corr_prune : float or None, default=None
-        Absolute copula-correlation threshold for dropping duplicate-looking
-        candidates. ``None`` prunes nothing and therefore preserves possible
-        suppressor pairs; a float in ``(0, 1]`` opts into duplicate-oriented
-        pruning.
+        Absolute weighted correlation threshold in ``(0, 1]`` (copula
+        correlation for Brier loss). ``None`` keeps possible suppressor pairs.
+        When screening individual columns, pruned slots are refilled from
+        lower-ranked candidates up to ``top_m`` or until the pool runs out.
     class_weight : None, {"balanced"} or dict, default=None
         Per-class multipliers applied on top of ``sample_weight``.
         ``"balanced"`` equalizes the two classes' total weight; a dict must
