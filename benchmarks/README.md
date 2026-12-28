@@ -35,7 +35,7 @@ its `--output` JSON, and reports any rows whose `promotion_status` starts with
 | `bench_permutation.py` | Permutation importance on DataFrame and ndarray inputs, grouped/time-aware permutations. |
 | `bench_filters.py` | End-to-end function-style filter selectors with promotion JSON. |
 | `bench_cefsplus.py` | CEFS+ wall time and allocation-sensitive options. |
-| `bench_knockoffs.py` | Gaussian-copula knockoff cache/model/mean/sample/stat/threshold timing, including derandomized draws and a CEFS+ smoke case. |
+| `bench_knockoffs.py` | `select_fdr` timing and signal recovery for sample-space and direct knockoff draws on a shared cache, including derandomized draws. |
 | `bench_knockoff_statistic_bakeoff.py` | Seeded public `select_fdr` quality/runtime bakeoff: independent / AR(1) / block / dense-weak × relevance / lsm / ridge / cefsplus, with provenance. Informational; does not change 0.9 defaults. |
 | `bench_stability.py` | Stability-selection split streaming and fit memory. |
 | `bench_row_sampling.py` | `sample_rows` acceptance: smart vs uniform samples for training and `select_mrmr` (synthetic panel, CDC diabetes, California housing). |
@@ -279,7 +279,8 @@ python benchmarks/bench_knockoffs.py --quick --output /tmp/bench-knockoffs.json
 ## Recorded Knockoff Full Run
 
 `python benchmarks/bench_knockoffs.py --full --output /tmp/bench-knockoffs-full.json`
-on 2026-07-07. These rows are informational sanity data for the
+on 2026-07-07, with the earlier version of the script that timed each stage.
+These rows are informational sanity data for the
 Gaussian-copula knockoff cache/model/mean/sample/stat/threshold surface, not
 hard release gates:
 

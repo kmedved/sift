@@ -1,5 +1,98 @@
 # Release Notes
 
+## Unreleased
+
+### Correctness and leakage fixes
+
+These can change results for the calls they name.
+
+**Zero-weight rows and sample weights**
+
+- `StabilitySelector` excludes zero-weight rows and uses sample weights for
+  imputation, scaling, penalty tuning and validation. Weighted fits may choose
+  a different penalty and feature set. (#144)
+- Zero-weight rows no longer affect missing-value means in classic mRMR,
+  JMI/JMIM and `evaluate_feature_path` (#148), numeric auto-k prefix scores
+  (#158), the `perm_gap` null (#143), or
+  `ModelSelector(importance="permutation")` (#156). Rebuild classic caches made
+  from data with zero-weight rows and missing values.
+- Classification ANOVA relevance centers each feature before summing squares,
+  so a large constant offset no longer lifts a noisy feature above a real
+  signal. It counts only classes with positive weight. (#146)
+- Binned JMI/JMIM uses the Kish effective sample size for its bias correction
+  when the weights imply more than 255 copies of a row. Weights rounded to a
+  few decimals previously switched the correction off. (#133)
+
+**Leakage and false discoveries**
+
+- `target_cv` encoding keeps each group in one fold inside
+  `Stabilized(resample="groups")`, and `class_weight="balanced"` is computed
+  from each fold's training rows only. (#135)
+- `BorutaSelector(importance_data="test")` imputes both partitions with means
+  from the training partition. (#149)
+- Knockoff auto-k applies `max_k` before the SeqStep+ cutoff, so entries beyond
+  the cap cannot justify discoveries inside it. (#142)
+- Smart row sampling raises `ValueError` if the target is also listed as a
+  feature. In `StabilitySelector`, this affects a predictor named `_y`
+  (regression) or `_y_enc` (classification). (#151)
+
+**Auto-k**
+
+- With `include`, nested auto-k scores the forced features plus `k`
+  discoveries, matching the final refit. (#160)
+- Gaussian CV ignores predictors that are constant on the validation rows, and
+  `within="two_way"` no longer ranks roundoff left in fully absorbed columns.
+  (#134)
+- `AutoKConfig(n_eff_mode="cluster")` is honored under heavy weight skew, where
+  the router previously chose `perm_gap`. (#139)
+- The experimental `changepoint` rule allows for the larger null gains expected
+  early in a greedy path and honors `min_k`. It can select fewer features.
+  (#137)
+- `SelectionView` reports `evaluate` and `gaussian_cv` curves as lower is
+  better. (#163)
+
+**CatBoost, scoring and comparison**
+
+- CatBoost's CEFS+ and mRMR prefilters keep numeric columns declared in
+  `cat_features` or `text_features`, outside the `prefilter_k` budget. (#159)
+- CatBoost compares only feature counts with a finite score on every fold, and
+  raises `ValueError` if there are none. (#161)
+- R² no longer inflates on small-scale targets. A constant target scores 1 for
+  exact predictions and 0 otherwise, as in scikit-learn. (#150)
+- `compare()` identifies the features chosen by scikit-learn selector pipelines
+  through `get_feature_names_out()` instead of treating them as empty, and
+  raises `ValueError` if the names do not map to raw features. (#157)
+
+### Panel and selection features
+
+- **Cluster-adjusted ordering (experimental).**
+  `AutoKConfig(greedy_order="cluster")` ranks grouped Gaussian CEFS+ candidates
+  by gain divided by estimated within-group variance inflation. The default
+  ordering is unchanged. (#138)
+- **Direct knockoff draws.** `select_fdr(draw_method="direct")` samples
+  knockoff–target correlations with one normal per feature instead of one per
+  row and feature. It uses a different random stream, so selections can change
+  for a fixed seed. The default is unchanged. (#154)
+- **Binary CEFS+ refills pruned slots.** With a float `corr_prune` and a bounded
+  `top_m`, `select_cefsplus_binary` fills them from the next most relevant
+  features, as Gaussian CEFS+ has since 2.2.0. The default
+  (`corr_prune=None`) is unchanged. (#132)
+
+### Performance
+
+Selections and seeded results are unchanged.
+
+- **Selection.** Faster multi-target CEFS+ (#136), long classic mRMR paths
+  (#152), feature-block correlation pruning (#147), MVR and maximum-entropy
+  knockoff solvers (#145), and proxy reports and clusters (#162).
+- **Resampling.** Faster grouped circular-shift permutation importance (#140),
+  panel bootstraps (#153), CatBoost grouped bootstraps (#166), Boruta grouped
+  holdouts (#164), event-window anchors (#165) and `chronological_sample`
+  (#169).
+- **Preprocessing.** Faster mean imputation on large matrices (#155), ordinal
+  and frequency encoding of string columns (#141), metadata lookup by column
+  name (#168) and reproducibility digests of repeated strings (#167).
+
 ## 2.2.0 (2026-12-27)
 
 ### Added
