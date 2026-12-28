@@ -15,7 +15,11 @@ from sift.estimators.copula import (
     gaussian_mi_from_corr,
 )
 from sift.selection.objective import objective_from_corr_path
-from sift.selection.panel import CandidatePanel, build_candidate_panel
+from sift.selection.panel import (
+    CandidatePanel,
+    build_candidate_panel,
+    resolve_cefsplus_screen,
+)
 from sift.selection.proxies import (
     proxy_frame_from_panel,
     reject_unavailable_proxy_positions,
@@ -1306,9 +1310,9 @@ def select_cached(
     multi-output CEFS+. Reusing one cache across separate 1-D calls is not
     joint multi-output support. Only the target-dependent work -- the
     marginal correlations, the candidate panel, and the greedy path -- is
-    repeated.  By default it runs CEFS+, screens to ``max(5 * k, 250)``
-    candidates, applies no correlation pruning, and returns a plain
-    ``list`` of selected feature names.
+    repeated.  By default it runs CEFS+, considers up to 2,000 candidate
+    columns (see ``top_m``), and returns a plain ``list`` of selected feature
+    names.
 
     ``corr_prune="auto"`` resolves to no pruning for every method. Pass a float to
     opt into marginal-correlation pruning when duplicate suppression is more
@@ -1341,16 +1345,24 @@ def select_cached(
         ``"mrmr_diff"`` divide and subtract mean redundancy from relevance.
     top_m : int or None, default None
         Candidate screen: only the ``top_m`` features with the largest absolute
-        copula correlation with ``y`` enter the greedy loop.  ``None`` means
-        ``max(5 * k, 250)``.  The effective value is raised to at least ``k``
-        and clipped to the number of valid cache columns.
+        copula correlation with ``y`` enter the greedy loop.  ``None`` depends
+        on ``method``.  For ``"cefsplus"`` it is the automatic
+        ``sift.select_cefsplus`` screen: up to 2,000 candidate columns, all of
+        them compete; above that, 2,000 do, distinct columns first and then
+        the best-ranked near-copies.  For every other method it means
+        ``max(5 * k, 250)``, which was also the CEFS+ default through 2.2.
+        The effective value is raised to at least ``k`` and clipped to the
+        number of valid cache columns.
     corr_prune : {"auto"}, float or None, default "auto"
         Redundancy prefilter applied to the screened panel.  ``"auto"`` and
         ``None`` both mean no pruning, which keeps suppressor pairs eligible.
         A float in ``(0, 1]`` greedily drops any candidate whose absolute
         correlation with a better-scoring survivor reaches the threshold,
         then refills the pruned slots from the next most relevant features
-        until ``top_m`` candidates survive or the pool runs out.
+        until ``top_m`` candidates (2,000 for ``"cefsplus"`` when ``top_m`` is
+        ``None``) survive or the pool runs out.  With multi-column
+        ``feature_blocks``, whole blocks are pruned without a refill, from
+        the ``max(5 * k, 250)`` most relevant when ``top_m`` is ``None``.
     return_objective : bool, default False
         Also return the cumulative Gaussian-MI objective along the selected
         path.  Cannot be combined with ``return_result=True``.
@@ -1631,12 +1643,15 @@ def _select_cached_impl(
             raise ValueError(
                 "feature_blocks contains no valid cache columns eligible for selection"
             )
+    screen, screen_prune = top_m, corr_prune
+    if method == "cefsplus":
+        screen, screen_prune = resolve_cefsplus_screen(top_m, corr_prune, k, blocks)
     panel = build_candidate_panel(
         cache,
         y_arr,
         k,
-        top_m=top_m,
-        corr_prune=corr_prune,
+        top_m=screen,
+        corr_prune=screen_prune,
         method=method,
         protect_valid=protect_valid,
         pool_valid=pool_valid,

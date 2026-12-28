@@ -91,7 +91,6 @@ from sift.selection.conditioning import (
 from sift.selection.loops import jmi_select, mrmr_select
 from sift.selection.panel import (
     CorrPrune,
-    DistinctFirst,
     build_candidate_panel,
     resolve_cefsplus_screen,
 )
@@ -1493,17 +1492,7 @@ def _gaussian_screen(ctx: "FilterContext", method: str, k: int) -> tuple[int, Co
     top_m, corr_prune = _kw(ctx, "top_m"), _kw(ctx, "corr_prune", "auto")
     if method != "cefsplus":
         return _default_top_m(top_m, k), corr_prune
-    screen, resolved_prune = resolve_cefsplus_screen(top_m, corr_prune, k)
-    if (
-        top_m is None
-        and not isinstance(resolved_prune, DistinctFirst)
-        and ctx.feature_blocks is not None
-        and not ctx.feature_blocks.all_singletons()
-    ):
-        # Block pruning counts whole blocks, so 2,000 of them could be far
-        # more than 2,000 columns.
-        screen = _default_top_m(None, k)
-    return screen, resolved_prune
+    return resolve_cefsplus_screen(top_m, corr_prune, k, ctx.feature_blocks)
 
 
 def _prepare_xy_classic(ctx: "FilterContext") -> ClassicPrepared:

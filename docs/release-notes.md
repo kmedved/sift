@@ -4,12 +4,13 @@
 
 ### Changed defaults
 
-- **`select_cefsplus` considers more columns by default.** With `top_m` unset it
-  used to keep only the `max(5 * k, 250)` columns most correlated with the
-  target, so near-copies of a few strong signals could crowd out the rest. Now:
+- **`select_cefsplus` and `select_cached(method="cefsplus")` consider more
+  columns by default.** With `top_m` unset they used to keep only the
+  `max(5 * k, 250)` columns most correlated with the target, so near-copies of a
+  few strong signals could crowd out the rest. Now:
 
   - Up to 2,000 candidate columns, all of them compete.
-  - Above 2,000, it keeps 2,000: distinct columns first, in relevance order,
+  - Above 2,000, they keep 2,000: distinct columns first, in relevance order,
     then the best-ranked near-copies (absolute correlation of at least 0.98
     with a kept column) if slots remain.
 
@@ -26,8 +27,9 @@
   `corr_prune` without `top_m` still drops near-copies, now from a panel of up
   to 2,000 columns. `CEFSPlusSelector`, `select_cefsplus_binary(loss="brier")`
   and CatBoost's CEFS+ prefilter for regression follow the new default.
-  `select_cached`, mRMR, JMI, JMIM and binary log-loss CEFS+ keep theirs.
-  (#170)
+  `method="cefsplus"` is the default for `select_cached`, so plain
+  `select_cached(cache, y, k)` calls change too. mRMR, JMI and JMIM, cached or
+  not, and binary log-loss CEFS+ keep their defaults. (#170)
 
 ### Correctness and leakage fixes
 

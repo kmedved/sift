@@ -19,7 +19,7 @@ from sift.selection.objective import objective_from_corr_path
 
 
 GaussianMethod = Literal["cefsplus", "jmi", "jmim", "mrmr_quot", "mrmr_diff"]
-#: Automatic ``select_cefsplus`` screen: every candidate column up to this many.
+#: Automatic Gaussian CEFS+ screen: every candidate column up to this many.
 AUTO_SCREEN_WIDTH = 2000
 #: Above that width, a column this correlated with a kept one is a near-copy.
 AUTO_SCREEN_NEAR_COPY = 0.98
@@ -73,19 +73,23 @@ def resolve_corr_prune(method: GaussianMethod, corr_prune: CorrPrune) -> float |
 
 
 def resolve_cefsplus_screen(
-    top_m: int | None, corr_prune: CorrPrune, k: int
+    top_m: int | None, corr_prune: CorrPrune, k: int, blocks=None
 ) -> tuple[int, CorrPrune]:
-    """Resolve the ``select_cefsplus`` screen for a path of up to ``k`` features.
+    """Resolve the Gaussian CEFS+ screen for a path of up to ``k`` features.
 
     An explicit ``top_m`` or ``corr_prune`` keeps its documented meaning. With
     neither, the panel holds up to ``AUTO_SCREEN_WIDTH`` columns, distinct ones
-    first.
+    first. ``blocks`` are the resolved ``feature_blocks``, if any.
     """
     k = int(k)
     if top_m is not None:
         return max(int(top_m), k), corr_prune
     if corr_prune is None or corr_prune == "auto":
-        corr_prune = DistinctFirst(min_units=k)
+        return max(AUTO_SCREEN_WIDTH, k), DistinctFirst(min_units=k)
+    if blocks is not None and not blocks.all_singletons():
+        # Block pruning counts whole blocks, so 2,000 of them could be far
+        # more than 2,000 columns.
+        return max(5 * k, 250), corr_prune
     return max(AUTO_SCREEN_WIDTH, k), corr_prune
 
 

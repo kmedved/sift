@@ -1517,6 +1517,10 @@ return `k` features when enough candidates survive `top_m` and validity
 filtering. Pass a float such as `corr_prune=0.95` to opt into duplicate-oriented
 pruning for any cached method.
 
+With `top_m` unset, `method="cefsplus"` uses the same automatic screen as
+`select_cefsplus`: up to 2,000 candidate columns, distinct ones first. The JMI,
+JMIM and mRMR methods keep the `max(5*k, 250)` most relevant.
+
 `select_cached(..., return_objective=True)` returns `(features, objective_path)`.
 `select_cached(..., return_result=True)` instead returns a complete
 `SelectionView` with selected positions, cache provenance, relevance, and the
@@ -3005,8 +3009,9 @@ CatBoost:
 ## Performance Notes
 
 - Use `top_m` for wide datasets. Most classic/Gaussian filter selectors default
-  `top_m` to `max(5*k, 250)`. `select_cefsplus` considers up to 2,000 candidate
-  columns instead; auto-k methods that rebuild the panel for each fold,
+  `top_m` to `max(5*k, 250)`. `select_cefsplus` and
+  `select_cached(method="cefsplus")` consider up to 2,000 candidate columns
+  instead; auto-k methods that rebuild the panel for each fold,
   bootstrap or permutation repeat that work, so a smaller `top_m` speeds them
   up most. `select_cefsplus_binary` leaves `top_m=None` as
   "all finite candidates"; for `k="auto"` it builds the binary path to

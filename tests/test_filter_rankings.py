@@ -373,14 +373,88 @@ def test_cefsplus_considers_every_column_up_to_2000():
     pruned = select_cefsplus(X, y, k=5, corr_prune=0.9)
     assert len(pruned) == 2 and "weak" in pruned
 
-    # Other selectors, and select_cached, keep max(5 * k, 250).
+    # Other selectors keep max(5 * k, 250).
     for selector in (select_mrmr, select_jmi, select_jmim):
         for estimator in ("gaussian", "r2" if selector is not select_mrmr else "classic"):
             kwargs = {"task": "regression", "estimator": estimator, "return_result": True}
             result = selector(X, y, k=5, **kwargs)
             assert result.selector_metadata["top_m"] == 250
             assert "weak" not in result.selected_features
-    assert "weak" not in select_cached(build_cache(X), y, k=5)
+
+
+def _grouped_columns(p, seed=11):
+    """Groups of 20 near-copies; every signal group beats every noise group."""
+    rng = np.random.default_rng(seed)
+    n, groups = 500, p // 20
+    base = rng.normal(size=(n, groups))
+    X = pd.DataFrame(
+        np.repeat(base, 20, axis=1) + 0.08 * rng.normal(size=(n, p)),
+        columns=[f"g{j // 20}_{j % 20}" for j in range(p)],
+    )
+    signals = min(20, groups)
+    y = base[:, :signals] @ np.linspace(1.0, 0.7, signals) + 0.3 * rng.normal(size=n)
+    return X, y, rng.lognormal(sigma=0.5, size=n), signals
+
+
+@pytest.mark.parametrize("compute_Rxx", [True, False])
+@pytest.mark.parametrize("p", [200, 600, 2400])
+def test_select_cached_cefsplus_matches_select_cefsplus(p, compute_Rxx):
+    X, y, w, signals = _grouped_columns(p)
+    blocks = {"pair": ["g0_0", "g1_0"]}
+    for weight in (None, w) if p == 600 else (w,):
+        cache = build_cache(X, sample_weight=weight, subsample=None, compute_Rxx=compute_Rxx)
+        for options in (
+            {},
+            {"include": ["g3_1", "g7_2"]},
+            {"corr_prune": 0.9},
+            {"top_m": 100},
+            {"top_m": 300, "corr_prune": 0.9},
+            {"feature_blocks": blocks},
+            {"feature_blocks": blocks, "corr_prune": 0.9},
+        ):
+            view = select_cached(cache, y, k=signals, return_result=True, **options)
+            reused = select_cefsplus(X, y, k=signals, cache=cache, return_result=True, **options)
+            assert view.indices == reused.selected_indices
+            np.testing.assert_array_equal(
+                view.diagnostics["objective"], reused.diagnostics_["objective_path"]
+            )
+            direct = select_cefsplus(
+                X, y, k=signals, sample_weight=weight, subsample=None, **options
+            )
+            assert select_cached(cache, y, k=signals, **options) == direct
+
+        view = select_cached(cache, y, k=signals, return_result=True)
+        assert len(view.diagnostics["candidate_indices"]) == min(p, 2000)
+        assert {name.split("_")[0] for name in view.features} == {f"g{i}" for i in range(signals)}
+        if p > 250:
+            legacy = select_cached(cache, y, k=signals, top_m=250)
+            assert len({name.split("_")[0] for name in legacy}) < signals
+
+
+@pytest.mark.parametrize("method", ["jmi", "jmim", "mrmr_quot", "mrmr_diff"])
+def test_other_cached_methods_keep_the_250_column_default(method):
+    X, y, w, _ = _grouped_columns(600)
+    cache = build_cache(X, sample_weight=w, subsample=None)
+    for k, width in ((10, 250), (60, 300)):
+        for corr_prune in ("auto", 0.9):
+            default, explicit = (
+                select_cached(
+                    cache,
+                    y,
+                    k,
+                    method=method,
+                    corr_prune=corr_prune,
+                    warn_noise_floor=False,
+                    return_result=True,
+                    **kwargs,
+                )
+                for kwargs in ({}, {"top_m": width})
+            )
+            assert default.indices == explicit.indices
+            for key in ("objective", "candidate_indices"):
+                np.testing.assert_array_equal(default.diagnostics[key], explicit.diagnostics[key])
+            if corr_prune == "auto":
+                assert len(default.diagnostics["candidate_indices"]) == width
 
 
 def test_cefsplus_above_2000_columns_prefers_distinct_columns():

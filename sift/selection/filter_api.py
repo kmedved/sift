@@ -1598,9 +1598,8 @@ def select_cefsplus(
     cannot thrash the caller's thread pool.  Because everything before the
     greedy loop is target-independent, passing a prebuilt
     ``sift.FeatureCache`` makes repeated selection across targets cheap;
-    ``sift.select_cached`` is the direct form of that loop, but its own
-    ``top_m=None`` default is still ``max(5 * k, 250)``.  ``k`` is an upper
-    bound throughout.
+    ``sift.select_cached`` is the direct form of that loop and screens the
+    same way.  ``k`` is an upper bound throughout.
 
     Examples
     --------
