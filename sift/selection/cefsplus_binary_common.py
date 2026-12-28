@@ -488,25 +488,29 @@ def resolve_binary_weights(
     sample_weight: np.ndarray | None,
     class_weight,
 ) -> tuple[np.ndarray, bool]:
-    if isinstance(class_weight, str) and class_weight == "balanced":
-        return BalancedBinaryWeights(sample_weight).resolve(y01), True
     n = len(y01)
     w = ensure_weights(sample_weight, n, normalize=False)
-    weighted = sample_weight is not None
-    if class_weight is None:
-        return ensure_weights(w, n, normalize=True), weighted
-
-    weighted = True
-    multipliers = np.ones(n, dtype=np.float64)
+    weighted = sample_weight is not None or class_weight is not None
+    balanced = isinstance(class_weight, str) and class_weight == "balanced"
     if isinstance(class_weight, dict):
+        multipliers = np.ones(n, dtype=np.float64)
         for code in (0.0, 1.0):
             mask = y01 == code
             raw_key = pd.unique(raw_y[mask])[0]
             multipliers[mask] = class_weight_value(class_weight, raw_key)
-    else:
+        w = w * multipliers
+    elif class_weight is not None and not balanced:
         raise ValueError("class_weight must be None, 'balanced', or a dict")
 
-    return ensure_weights(w * multipliers, n, normalize=True), weighted
+    # Zero-weight rows must stay out of the mean: target encoding smooths by
+    # weight mass, so including them would inflate every other row's evidence.
+    active = w > 0.0
+    weights = np.zeros(n, dtype=np.float64)
+    if balanced:
+        weights[active] = BalancedBinaryWeights(w[active]).resolve(y01[active])
+    else:
+        weights[active] = ensure_weights(w[active], int(active.sum()), normalize=True)
+    return weights, weighted
 
 
 def class_weight_value(class_weight: dict, raw_key) -> float:
