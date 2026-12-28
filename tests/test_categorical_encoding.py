@@ -348,6 +348,33 @@ def test_supervised_encoders_merge_numpy_datetimes_with_the_instants_they_equal(
         )
 
 
+def test_loo_logit_zero_weight_rows_match_dropping_them():
+    from sift._preprocess import LeaveOneOutLogitEncoder
+
+    # The leading zero-weight row shows the other label first, and "c" has no
+    # positive-weight row.
+    X = pd.DataFrame({"team": ["b", "a", "a", "b", "a", None, "b", "c", None]})
+    y = np.array(["yes", "no", "yes", "no", "no", "yes", "yes", "yes", "no"], dtype=object)
+    weight = np.array([0.0, 1.0, 2.0, 0.5, 1.5, 3.0, 1.0, 0.0, 0.0])
+    active = weight > 0.0
+    probe = pd.DataFrame({"team": ["a", "b", "c", None, "unseen"]})
+    padded, dropped = (LeaveOneOutLogitEncoder(["team"], smoothing=2.0) for _ in range(2))
+
+    pd.testing.assert_frame_equal(
+        padded.fit_transform(X, y, sample_weight=weight)[active],
+        dropped.fit_transform(X[active], y[active], sample_weight=weight[active]),
+        check_exact=True,
+    )
+    pd.testing.assert_frame_equal(
+        padded.transform(probe), dropped.transform(probe), check_exact=True
+    )
+    pd.testing.assert_frame_equal(
+        padded.fit(X, y, sample_weight=weight).transform(probe),
+        dropped.fit(X[active], y[active], sample_weight=weight[active]).transform(probe),
+        check_exact=True,
+    )
+
+
 def test_ordered_categorical_uses_declared_order():
     ordered = pd.Categorical(
         ["mid", "low", "high", "mid"], categories=["low", "mid", "high"], ordered=True
