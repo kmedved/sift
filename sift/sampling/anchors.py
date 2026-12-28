@@ -152,22 +152,36 @@ def event_window_anchors(event_col: str, window: int = 3):
                 hi = min(len(df), idx + window + 1)
                 mask[lo:hi] = True
         else:
-            for _, g_idx in df.groupby(group_col, sort=False).indices.items():
-                if len(g_idx) == 0:
-                    continue
+            groups = list(df.groupby(group_col, sort=False).indices.values())
+            if not groups:
+                return mask
 
-                # Sort by time within group if available
-                if time_col and time_col in df.columns:
-                    order = np.argsort(df[time_col].iloc[g_idx].values)
-                    g_sorted = g_idx[order]
-                else:
-                    g_sorted = g_idx
+            if time_col and time_col in df.columns:
+                # Keep the original per-group argsort tie order.
+                times = df[time_col].values
+                groups = [idx[np.argsort(times[idx])] for idx in groups]
 
-                event_local = np.where(df[event_col].iloc[g_sorted].values == 1)[0]
-                for loc in event_local:
-                    lo = max(0, loc - window)
-                    hi = min(len(g_sorted), loc + window + 1)
-                    mask[g_sorted[lo:hi]] = True
+            positions = np.concatenate(groups)
+            events = np.flatnonzero(df[event_col].values[positions] == 1)
+            if not events.size:
+                return mask
+
+            # Clip each interval to its group before accumulating coverage.
+            ends = np.cumsum([len(idx) for idx in groups])
+            starts = np.r_[0, ends[:-1]]
+            group = np.searchsorted(ends, events, side="right")
+            lo = np.maximum(starts[group], events - window)
+            hi = np.minimum(ends[group], events + window + 1)
+            if window < 0:
+                # Preserve Python slice semantics for negative local stops.
+                hi = np.where(hi < starts[group], hi + ends[group] - starts[group], hi)
+                lo = np.minimum(lo, ends[group])
+                hi = np.maximum(lo, hi)
+
+            delta = np.zeros(len(positions) + 1, dtype=np.intp)
+            np.add.at(delta, lo, 1)
+            np.add.at(delta, hi, -1)
+            mask[positions] = np.cumsum(delta[:-1]) > 0
 
         return mask
 
