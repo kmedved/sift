@@ -348,7 +348,7 @@ def evaluate_numeric_prefixes(
                     alpha = full_path_alpha
                 model = Ridge(alpha=alpha)
             else:
-                model = LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000)
+                model = LogisticRegression(solver="lbfgs", max_iter=1000)
 
             model.fit(Xtr_s[:, :k], y_train, sample_weight=w_train)
 

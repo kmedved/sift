@@ -211,10 +211,17 @@ def _logistic_penalty_kwargs(model_cls, penalty: str) -> dict[str, object]:
     """Return sparse-logistic kwargs across sklearn's penalty transition."""
     if penalty not in {"l1", "l2"}:
         raise ValueError("penalty must be 'l1' or 'l2'.")
-    penalty_default = inspect.signature(model_cls).parameters["penalty"].default
-    if penalty_default == "deprecated":
+    parameter = inspect.signature(model_cls).parameters.get("penalty")
+    if parameter is None or parameter.default == "deprecated":
         return {"l1_ratio": 1.0} if penalty == "l1" else {}
     return {"penalty": penalty}
+
+
+def _logistic_strength_kwargs(model_cls, C: float) -> dict[str, float]:
+    """Return ``C``, or the ``alpha = 1 / C`` that replaces it in sklearn 1.10."""
+    if "alpha" in inspect.signature(model_cls).parameters:
+        return {"alpha": 1.0 / C}
+    return {"C": C}
 
 
 class StabilitySelector(SelectorMixin, BaseEstimator):
@@ -712,8 +719,10 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
         train_idx, train_weight = self._dedupe_train_weights(train_idx, sample_weight)
         if self.task == 'classification':
             model = LogisticRegression(
-                solver='saga', C=self._classification_C(train_weight),
-                max_iter=3000, random_state=seed, n_jobs=1,
+                solver='saga', max_iter=3000, random_state=seed,
+                **_logistic_strength_kwargs(
+                    LogisticRegression, self._classification_C(train_weight)
+                ),
                 **_logistic_penalty_kwargs(LogisticRegression, "l1"),
             )
         elif self.l1_ratio >= 1.0:
@@ -1814,7 +1823,9 @@ class StabilitySelector(SelectorMixin, BaseEstimator):
             )
             scores = []
             for alpha in alphas:
-                model.set_params(C=1.0 / alpha)
+                model.set_params(
+                    **_logistic_strength_kwargs(LogisticRegression, 1.0 / alpha)
+                )
                 model.fit(X_train, y_train, sample_weight=w_train)
                 scores.append(model.score(X_val, y_val, sample_weight=w_val))
             return np.asarray(scores)

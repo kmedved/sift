@@ -217,5 +217,7 @@ def test_compare_rejects_ambiguous_pipeline_output_names():
     def selector():
         return make_pipeline(StandardScaler(), SelectKBest(f_regression, k=1))
 
-    with pytest.raises(ValueError, match="get_feature_names_out.*ambiguous"):
+    # Newer sklearn rejects duplicate column names before compare() sees the output.
+    message = "get_feature_names_out.*ambiguous|unique column names"
+    with pytest.raises(ValueError, match=message):
         sift.compare({"pipeline": selector}, X, X.iloc[:, 0], cv=3)
