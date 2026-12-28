@@ -262,7 +262,7 @@ def _aggregate_feature_lists(
 
 
 # =============================================================================
-# Bootstrap sampler for stability selection (group-aware, O(n))
+# Bootstrap sampler for stability selection (group-aware)
 # =============================================================================
 
 def _bootstrap_indices(
@@ -278,7 +278,6 @@ def _bootstrap_indices(
     Generate bootstrap-style train/val splits (train=in-bag, val=out-of-bag).
 
     If groups is provided, samples GROUPS with replacement (group-resampled stability selection).
-    Uses O(n) algorithm for group index building.
     Dedupes train groups to avoid row duplication (use sample_weight for weighting).
 
     For classification, ensures both train and val have all classes (skips bad splits).
@@ -309,15 +308,13 @@ def _bootstrap_indices(
 
     if groups is not None:
         groups = np.asarray(groups)
-        # O(n) group index building using return_inverse
         unique_groups, inverse = np.unique(groups, return_inverse=True)
         n_groups = len(unique_groups)
 
-        # Build group_to_idx in O(n) using inverse indices
-        group_idx_lists: List[List[int]] = [[] for _ in range(n_groups)]
-        for i, gi in enumerate(inverse):
-            group_idx_lists[gi].append(i)
-        group_idx_arrays = [np.array(lst, dtype=np.int64) for lst in group_idx_lists]
+        # Preserve input row order within each group and sorted group order across groups.
+        order = np.argsort(inverse, kind="stable").astype(np.int64, copy=False)
+        sorted_codes = inverse[order]
+        in_bag = np.empty(n_groups, dtype=bool)
 
         valid_count = 0
         attempts = 0
@@ -329,19 +326,19 @@ def _bootstrap_indices(
             # Sample groups with replacement, then DEDUPE for train indices
             sampled_gi = rng.integers(0, n_groups, size=n_groups)
 
-            # Dedupe: each group appears once in train (no row duplication)
-            in_bag_gi = np.unique(sampled_gi)
-            oob_gi = np.setdiff1d(np.arange(n_groups), in_bag_gi)
-
-            if len(oob_gi) < 1:
-                # All groups in bag - use group holdout fallback
+            in_bag.fill(False)
+            in_bag[sampled_gi] = True
+            if in_bag.all():
+                # The holdout fallback emits groups in permutation order.
                 perm = rng.permutation(n_groups)
                 split = max(1, int(round(0.25 * n_groups)))
-                oob_gi = perm[:split]
-                in_bag_gi = perm[split:]
-
-            train_idx = np.concatenate([group_idx_arrays[gi] for gi in in_bag_gi])
-            val_idx = np.concatenate([group_idx_arrays[gi] for gi in oob_gi])
+                rows = np.split(order, np.searchsorted(sorted_codes, np.arange(1, n_groups)))
+                train_idx = np.concatenate([rows[gi] for gi in perm[split:]])
+                val_idx = np.concatenate([rows[gi] for gi in perm[:split]])
+            else:
+                train_mask = in_bag[sorted_codes]
+                train_idx = order[train_mask]
+                val_idx = order[~train_mask]
 
             if len(val_idx) < min_oob:
                 continue
@@ -360,7 +357,7 @@ def _bootstrap_indices(
                     continue
 
             valid_count += 1
-            yield train_idx.astype(np.int64), val_idx.astype(np.int64)
+            yield train_idx, val_idx
 
         # If we couldn't get enough valid splits, warn
         if valid_count < n_bootstrap:
