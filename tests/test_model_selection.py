@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from sklearn.base import BaseEstimator, clone
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 from sklearn.model_selection import GridSearchCV, KFold
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
@@ -279,6 +279,42 @@ def test_permutation_keeps_sift_scoring_names():
         random_state=0,
     ).fit(X, y)
     assert fitted.n_features_selected_ == 2
+
+
+def test_permutation_ignores_zero_weight_noise_in_full_and_nested_rankings():
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(300, 3)), columns=["noise", "b", "signal"])
+    y = X["signal"].to_numpy() + 0.1 * rng.normal(size=len(X))
+    weights = np.ones(len(X))
+    weights[:30] = 0
+    groups = np.arange(len(X)) % 3
+    selector = ModelSelector(
+        LinearRegression(), n_features_to_select=1, importance="permutation", nested=True
+    )
+    original = clone(selector).fit(X, y, sample_weight=weights, groups=groups)
+    X.loc[weights == 0, "noise"] = 10_000
+    changed = selector.fit(X, y, sample_weight=weights, groups=groups)
+
+    assert changed.selected_features_ == original.selected_features_ == ["signal"]
+    np.testing.assert_allclose(changed.nested_scores_, original.nested_scores_)
+
+
+def test_permutation_pipeline_matches_dropping_zero_weight_rows_before_fit():
+    X = np.random.default_rng(0).normal(size=(100, 2))
+    y = 2 * X[:, 0] + X[:, 1]
+    weights = np.linspace(0.5, 2.0, len(X))
+    weights[::5] = 0
+    keep = weights > 0
+    X[~keep, 0] = 10_000  # Would distort the scaler even with weighted Ridge.
+    selector = ModelSelector(
+        make_pipeline(StandardScaler(), Ridge()),
+        n_features_to_select=1,
+        importance="permutation",
+    )
+    dropped = clone(selector).fit(X[keep], y[keep], sample_weight=weights[keep])
+    weighted = selector.fit(X, y, sample_weight=weights)
+
+    assert weighted.selected_features_ == dropped.selected_features_ == ["x0"]
 
 
 def test_nested_precomputed_count_search_requires_reusable_splitter():
