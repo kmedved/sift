@@ -35,6 +35,18 @@ def _labels_equal(left: Any, right: Any) -> bool:
 
 
 def _column_position(X: pd.DataFrame, column: Any, *, argument: str) -> int:
+    columns = X.columns
+    if (
+        type(column) is str
+        and type(columns) is pd.Index
+        and all(type(label) is str for label in columns)
+        and columns.is_unique
+    ):
+        try:
+            return columns.get_loc(column)
+        except KeyError:
+            pass  # Preserve the existing missing-column resolution below.
+
     matches = [
         position
         for position, candidate in enumerate(X.columns)
