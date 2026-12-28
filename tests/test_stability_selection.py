@@ -744,3 +744,68 @@ def test_get_coef_stability_is_warning_free_for_never_selected_features():
     assert row["coef_mean"] == 0.0 and row["coef_std"] == 0.0
     assert np.isinf(row["coef_cv"])
     assert np.isfinite(table.set_index("feature").loc["f0", "coef_cv"])
+
+
+def test_reports_mark_only_supported_features_under_max_features():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(120, 6)), columns=list("abcdef"))
+    y = X[list("abcd")].sum(axis=1) + rng.normal(scale=0.1, size=120)
+    selector = StabilitySelector(
+        alpha=0.05, n_bootstrap=8, threshold=0.5, max_features=2, store_coefs=True,
+        random_state=0, verbose=False,
+    ).fit(X, y)
+    assert (selector.selection_frequencies_ >= selector.threshold).sum() > 2
+    for threshold in (0.5, 0.6):
+        selector.set_threshold(threshold)
+        expected = set(X.columns[selector.get_support()])
+        assert len(expected) == 2
+        for report in (selector.get_feature_info(), selector.get_coef_stability()):
+            assert set(report.loc[report["selected"], "feature"]) == expected
+
+
+def _nullable_problem(dtype):
+    """Return a frame with pd.NA in a nullable column, its float64 twin, and y."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(120, 4)), columns=list("abcd"))
+    y = 3.0 * X["a"] + X["b"] + rng.normal(scale=0.1, size=120)
+    values = X["a"] > 0 if dtype == "boolean" else (3.0 * X["a"]).round()
+    X["a"] = values.astype(dtype)
+    X.loc[[3, 40, 77], "a"] = pd.NA
+    plain = X.assign(a=X["a"].to_numpy(dtype=float, na_value=np.nan))
+    return X, plain, y
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "Float64", "boolean"])
+def test_nullable_columns_with_na_match_float_nan(dtype):
+    X, plain, y = _nullable_problem(dtype)
+    options = dict(alpha=0.05, n_bootstrap=6, n_jobs=1, random_state=0, verbose=False)
+    fitted = StabilitySelector(**options).fit(X, y)
+    reference = StabilitySelector(**options).fit(plain, y)
+    np.testing.assert_array_equal(
+        fitted.selection_frequencies_, reference.selection_frequencies_
+    )
+    assert "a" in fitted.selected_feature_names_
+    transformed = fitted.transform(X)
+    assert transformed.dtype == np.float64
+    np.testing.assert_array_equal(transformed, reference.transform(plain))
+
+    threshold, diagnostics = fitted.tune_threshold(X, y, thresholds=(0.5, 0.7))
+    expected_threshold, expected = reference.tune_threshold(
+        plain, y, thresholds=(0.5, 0.7)
+    )
+    assert threshold == expected_threshold
+    assert diagnostics["n_finite"].min() == 3
+    pd.testing.assert_frame_equal(diagnostics, expected)
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "Float64"])
+def test_smart_sampler_nullable_columns_with_na_match_float_nan(dtype):
+    X, plain, y = _nullable_problem(dtype)
+    options = dict(
+        alpha=0.05, n_bootstrap=6, n_jobs=1, random_state=0, verbose=False,
+        use_smart_sampler=True, sampler_config=sift.SmartSamplerConfig(size=1.0),
+    )
+    np.testing.assert_array_equal(
+        StabilitySelector(**options).fit(X, y).selection_frequencies_,
+        StabilitySelector(**options).fit(plain, y).selection_frequencies_,
+    )
