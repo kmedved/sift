@@ -67,23 +67,29 @@ def chronological_sample(
         | (sorted_strata[1:] != sorted_strata[:-1])
     ) + 1
 
-    selected = np.empty(n_samples, dtype=np.intp)
-    written = 0
-    # One randomized remainder gives each group and each contiguous stratum a
-    # proportional quota rounded up or down, with an exact global total.
+    # A single randomized remainder rounds cumulative group and stratum
+    # allocations while keeping the global total exact.
     carry = int(rng.integers(n_rows))
-    for positions in np.split(order, boundaries):
-        size = len(positions)
-        quota, carry = divmod(carry + n_samples * size, n_rows)
-        if quota == 0:
-            continue
-        if quota == size:
-            draw = positions
-        else:
-            edges = np.arange(quota + 1, dtype=np.int64) * size // quota
-            slots = rng.integers(edges[:-1], edges[1:])
-            draw = positions[(slots + rng.integers(size)) % size]
-        selected[written:written + quota] = draw
-        written += quota
+    ends = np.append(boundaries, n_rows)
+    sizes = np.diff(ends, prepend=0)
+    totals = (ends * n_samples + carry) // n_rows
+    quotas = np.diff(totals, prepend=0)
 
-    return np.sort(selected)
+    # Number each slot within its group and compute its time block.
+    group = np.repeat(np.arange(len(sizes)), quotas)
+    slot = np.arange(n_samples) - (totals - quotas)[group]
+    size = sizes[group]
+    quota = quotas[group]
+    left = slot * size // quota
+    right = (slot + 1) * size // quota
+
+    # Keep each rotation immediately after its group's slots in the RNG
+    # stream. Unit-width draws consume no randomness, including full groups.
+    rotations = totals + np.arange(len(sizes))
+    slots = np.arange(n_samples) + group
+    bounds = np.empty(n_samples + len(sizes), dtype=np.int64)
+    bounds[slots] = right - left
+    bounds[rotations] = np.where((quotas > 0) & (quotas < sizes), sizes, 1)
+    draws = rng.integers(bounds)
+    offsets = (left + draws[slots] + draws[rotations][group]) % size
+    return np.sort(order[(ends - sizes)[group] + offsets])
