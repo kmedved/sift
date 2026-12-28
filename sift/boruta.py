@@ -1071,6 +1071,20 @@ class BorutaSelector(SelectorMixin, BaseEstimator):
             if time.shape[0] != n:
                 raise ValueError(f"time has {time.shape[0]} elements but X has {n} rows")
 
+        # A zero-weight row must act like an absent row. Left in, its values
+        # reach positive-weight rows through shadow permutations and imputation.
+        keep = w_score > 0
+        if not keep.all():
+            X_arr, y_arr = X_arr[keep], y_arr[keep]
+            w_score = ensure_weights(
+                np.asarray(effective_sample_weight).reshape(-1)[keep],
+                int(keep.sum()),
+                normalize=True,
+            )
+            w_fit = w_score
+            groups = None if groups is None else groups[keep]
+            time = None if time is None else time[keep]
+
         shadow_method = resolve_permutation_method(
             self.shadow_method, groups=groups, time=time
         )
