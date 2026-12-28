@@ -19,8 +19,8 @@ AUTO_K_CURVE_COLUMNS = ("k", "criterion", "criterion_se", "selected")
 # The criterion is the quantity whose value across ``k`` drives that route's
 # stopping/selection decision, so plotting it always explains the chosen k.
 _AUTO_K_CURVE_CRITERIA: dict[str, tuple[str, Optional[str], str]] = {
-    "evaluate": ("score", "score_se", "higher_is_better"),
-    "gaussian_cv": ("score", "score_se", "higher_is_better"),
+    "evaluate": ("score", "score_se", "lower_is_better"),
+    "gaussian_cv": ("score", "score_se", "lower_is_better"),
     "xfit_objective": ("score", "score_se", "higher_is_better"),
     "penalized_objective": ("penalized_score", None, "higher_is_better"),
     "elbow": ("objective", None, "higher_is_better"),

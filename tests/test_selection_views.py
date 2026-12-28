@@ -461,6 +461,28 @@ def test_auto_k_routes_publish_their_criterion_curve(
     assert len(view.table) == X.shape[1]
 
 
+@pytest.mark.parametrize("k_method", ["evaluate", "gaussian_cv", "xfit_objective"])
+def test_auto_k_best_matches_exported_curve_direction(auto_k_frame, k_method):
+    X, y = auto_k_frame
+    config = sift.AutoKConfig(
+        k_method=k_method, strategy="group_cv", min_k=1, max_k=3, selection_rule="best"
+    )
+    result = sift.select_cefsplus(
+        X, y, groups=np.arange(len(X)) % 10, k="auto", auto_k_config=config,
+        return_result=True, verbose=False,
+    )
+    view = sift.as_result(result)
+    payload = view.to_dict()
+    for curve, metadata in (
+        (view.curve, view.metadata),
+        (pd.DataFrame(**payload["curve"]), payload["metadata"]),
+    ):
+        best = {"lower_is_better": "idxmin", "higher_is_better": "idxmax"}[
+            metadata["criterion_direction"]
+        ]
+        assert curve.loc[curve["criterion"].agg(best), "k"] == len(view.features)
+
+
 def test_malformed_auto_k_curve_payloads_are_rejected(auto_k_frame):
     X, y = auto_k_frame
     result = sift.select_cefsplus(X, y, k="auto", return_result=True, verbose=False)

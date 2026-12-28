@@ -179,7 +179,8 @@ which is the routed method rather than `"auto"` when the router chose for you.
 
 | Route | `criterion` | `criterion_se` | Direction |
 | --- | --- | --- | --- |
-| `evaluate`, `gaussian_cv`, `xfit_objective` | `score` | `score_se` | higher is better |
+| `evaluate`, `gaussian_cv` | `score` | `score_se` | lower is better |
+| `xfit_objective` | `score` | `score_se` | higher is better |
 | `penalized_objective` (and `auto` when it routes there) | `penalized_score` | — | higher is better |
 | `elbow` | `objective` | — | higher is better |
 | `k_posterior` | `post` | — | higher is better |
