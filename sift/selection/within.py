@@ -761,6 +761,20 @@ def fit_transform_within(
     """Fit on these rows and return the demeaned training matrices."""
     fitted = fit_within_transform(mode, X, y, groups, time, sample_weight)
     X_out, y_out = fitted.transform(X, y, groups, time)
+    if fitted.mode == "two_way":
+        # Ranks amplify subtraction roundoff in fully absorbed columns. Test
+        # whole columns on fit rows only, leaving held-out transforms alone.
+        positive = np.asarray(sample_weight, dtype=np.float64).reshape(-1) > 0.0
+        # A constant offset must not raise the cutoff for genuine variation.
+        for raw, out, mean in (
+            (X, X_out, fitted.grand_mean_X),
+            (y, y_out[:, None], fitted.grand_mean_y),
+        ):
+            values = np.asarray(raw, dtype=np.float64).reshape(out.shape)
+            scale = np.max(np.abs(values[positive] - mean), axis=0)
+            peak = np.max(np.abs(out[positive]), axis=0)
+            absorbed = peak <= 16 * np.finfo(np.float64).eps * scale
+            out[np.ix_(positive, absorbed)] = 0.0
     return X_out, y_out, fitted
 
 

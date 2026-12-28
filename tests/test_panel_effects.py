@@ -121,6 +121,47 @@ def test_two_way_unbalanced_weighted_matches_converged_oracle():
     assert fitted.n_iterations <= TWO_WAY_MAX_ITERATIONS
 
 
+def test_two_way_absorbed_features_and_target_are_zero_only_on_training_rows():
+    rng = np.random.default_rng(0)
+    g, t = np.where(rng.random((50, 30)) < 0.6)
+    w = rng.uniform(0.5, 2.0, g.size)
+    X = np.column_stack([t, g + t])
+    y = 2 * t + 3
+    X_out, y_out, fitted = within_mod.fit_transform_within("two_way", X, y, g, t, w)
+    assert not np.any(X_out)
+    assert not np.any(y_out)
+    with pytest.raises(ValueError, match="no within-entity signal remains"):
+        sift.select_cefsplus(
+            X, y, k=1, groups=g, time=t, sample_weight=w, within="two_way", verbose=False,
+        )
+
+    # New observations at known levels can still have real deviations.
+    X_new, y_new = fitted.transform(X[:2] + 1, y[:2] - 2, g[:2], t[:2])
+    np.testing.assert_allclose(X_new, 1.0)
+    np.testing.assert_allclose(y_new, -2.0)
+
+
+def test_two_way_preserves_unit_residuals_at_large_offset():
+    g, t = np.indices((6, 6)).reshape(2, -1)
+    y = (-1.0) ** (g + t)
+    X = (1e15 + y)[:, None]
+    X_out, y_out, _ = within_mod.fit_transform_within("two_way", X, y, g, t, np.ones_like(y))
+    np.testing.assert_array_equal(X_out[:, 0], y)
+    np.testing.assert_array_equal(y_out, y)
+
+
+def test_two_way_preserves_rescaled_and_nearly_absorbed_signals():
+    X, y, g, t, w = _unbalanced_panel()
+    z = X[:, 0]
+    for signal in (z, 1e-9 * z, 1e9 * z, g + t + 1e-6 * z):
+        data = pd.DataFrame({"noise": X[:, 1], "time": t, "signal": signal})
+        selected = sift.select_cefsplus(
+            data, z + 0.05 * y, k=1, groups=g, time=t, sample_weight=w,
+            within="two_way", verbose=False,
+        )
+        assert selected == ["signal"]
+
+
 def test_two_way_transform_reproduces_fitted_effects_on_held_out_rows():
     X, y, g, t, w = _unbalanced_panel(seed=13, weighted=True)
     train = np.arange(X.shape[0]) % 4 != 0

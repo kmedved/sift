@@ -531,6 +531,33 @@ def test_perm_gap_gain_envelope_handles_single_null_replicate():
     assert diag.loc[diag["selected"], "k"].tolist() == [0]
 
 
+def test_gaussian_cv_validation_constant_matches_direct_weighted_mse():
+    rng = np.random.default_rng(0)
+    w = rng.uniform(0.5, 1.5, 500)
+    a, b, noise = rng.normal(size=(3, 500))
+    b[400:] = 0.0
+    y = 0.95 * a + 0.75 * b + noise
+    cache = build_cache(np.column_stack([a, b]), sample_weight=w, subsample=None)
+    config = AutoKConfig(
+        k_method="gaussian_cv", strategy="time_holdout", val_frac=0.2,
+        min_k=1, max_k=2, xfit_ridge=0.001, selection_rule="best",
+    )
+    curves = sift.gaussian_cv_curves(
+        cache, y, config=config, time=np.arange(500), top_m=2, corr_prune=None, method="cefsplus",
+    )
+
+    # Fit the two-feature ridge model and score its predictions row by row.
+    ranks = np.column_stack([cache.Z, auto_k_xfit._cache_target_ranks(cache, y)])
+    train = auto_k_xfit.local_standardize(ranks[:400], w[:400])
+    val = auto_k_xfit.local_standardize(ranks[400:], w[400:])
+    X = train[:, :2]
+    XtW = X.T * (w[:400] / w[:400].sum())
+    beta = np.linalg.solve(XtW @ X + config.xfit_ridge * np.eye(2), XtW @ train[:, 2])
+    mse = np.average((val[:, 2] - val[:, :2] @ beta) ** 2, weights=w[400:])
+    assert curves.loc[curves.k == 2, "score_mean"].item() == pytest.approx(mse, abs=1e-6)
+    assert sift.select_k_gaussian_cv(curves, config)[0] == 2
+
+
 def test_xfit_objective_uses_one_se_default_and_null_guard():
     curves = pd.DataFrame(
         {
