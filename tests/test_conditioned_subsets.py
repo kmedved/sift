@@ -6,6 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.base import clone
+from sklearn.linear_model import RidgeCV
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from sift import (
     AutoKConfig,
@@ -25,6 +28,34 @@ from sift import (
     select_mrmr,
 )
 from sift.selection.loops import _mrmr_loop_blas, _mrmr_loop_processes
+
+
+@pytest.mark.parametrize(
+    "blocks, expected",
+    [(None, ["base", "a"]), ({"pair": ["a", "b"]}, ["base", "a", "b"])],
+)
+def test_nested_auto_k_scores_discoveries_after_include(blocks, expected):
+    rng = np.random.default_rng(123)
+    X = pd.DataFrame(rng.normal(size=(300, 6)), columns=["base", "a", "b", "c", "d", "e"])
+    y = X["base"] + 2 * X["a"] + 0.2 * rng.normal(size=len(X))
+    options = dict(include=["base"], feature_blocks=blocks, verbose=False)
+    cfg = AutoKConfig(auto_k_mode="nested", min_k=1, max_k=4, val_frac=0.2)
+    selector = CEFSPlusSelector(k="auto", auto_k_config=cfg, **options)
+    selector.fit(X, y, time=np.arange(len(X)))
+
+    assert selector.k_ == 1
+    assert selector.selected_features_ == expected
+    assert selector.transform(X).shape[1] == len(expected)
+    folds = selector.nested_auto_k_diagnostics_["folds"]
+    assert folds["k"].tolist() == [1, 3, 4]
+    for row in folds.itertuples():
+        fixed = CEFSPlusSelector(k=row.k, **options).fit(X.iloc[:240], y.iloc[:240])
+        columns = fixed.selected_features_
+        assert row.path == tuple(columns)
+        model = make_pipeline(StandardScaler(), RidgeCV(alphas=np.logspace(-3, 3, 10)))
+        model.fit(X.iloc[:240][columns], y.iloc[:240])
+        residuals = y.iloc[240:] - model.predict(X.iloc[240:][columns])
+        assert row.score == pytest.approx(np.sqrt(np.mean(residuals**2)), abs=1e-9)
 
 
 def test_real_auto_router_rejects_conditioning_with_usable_advice():
