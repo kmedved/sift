@@ -370,8 +370,9 @@ def select_k_forward_stop(
         ``config.max_k`` before testing.
     config : AutoKConfig
         Must have ``k_method='forward_stop'``. Reads ``alpha`` (as the FDR
-        level), ``m_mode``, ``min_k``, and ``max_k``. ``stop_patience`` is not
-        used by this rule.
+        level), ``m_mode``, ``min_k``, and ``max_k``. Here ``min_k`` is the
+        shortest prefix the rule may accept, not a floor it raises the result
+        to (see Notes). ``stop_patience`` is not used by this rule.
     n_eff : float
         Effective sample size behind the objective; finite and > 2. Also caps
         the evaluated path at ``floor(n_eff) - 2`` steps.
@@ -384,10 +385,10 @@ def select_k_forward_stop(
     Returns
     -------
     selected_k : int
-        Largest evaluated k at or above the effective floor
-        ``max(1, min(min_k, max evaluated k))`` whose running mean of
-        ``Y = -log1p(-p_max)`` stays at or below ``alpha``; ``0`` when no k
-        qualifies or no step is evaluable.
+        Largest evaluated k that is at least
+        ``max(1, min(min_k, max evaluated k))`` and whose running mean of
+        ``Y = -log1p(-p_max)`` is at or below ``alpha``; ``0`` when no k
+        qualifies or no step is evaluable, whatever ``min_k`` is.
     diagnostics : DataFrame
         One row per evaluated step with ``k``, ``objective``, ``gain``,
         ``F_stat``, ``nu``, ``m_eff``, ``p_single``, ``p_max``,
@@ -417,6 +418,16 @@ def select_k_forward_stop(
     and was measured rather than assumed. ``selected_k`` is non-decreasing in
     ``alpha``. Cost is ``O(L)`` on top of the path.
 
+    ``min_k`` works differently here than in ``select_k_chi2_stop`` and the
+    other floor rules described in ``AutoKConfig``, which return at least
+    ``min_k`` features even when their test accepts fewer. ForwardStop only
+    restricts which prefixes are eligible, so it never returns a nonempty
+    prefix that fails its own criterion. If only prefixes shorter than
+    ``min_k`` pass, the result is 0, not ``min_k`` and not the shorter prefix.
+    ``min_k=0`` and ``min_k=1`` are equivalent, and either suits discovery;
+    the ``AutoKConfig`` default of 5 can hide a discovery of one to four
+    features.
+
     Examples
     --------
     >>> import numpy as np
@@ -435,6 +446,15 @@ def select_k_forward_stop(
     'forward_stop'
     >>> diag.loc[diag["k"] <= 5, "eligible"].tolist()
     [True, True, True, True, False]
+
+    With ``min_k=5`` the four-feature prefix is ineligible, so nothing is
+    selected:
+
+    >>> config = AutoKConfig(
+    ...     k_method="forward_stop", min_k=5, max_k=30, alpha=0.1
+    ... )
+    >>> select_k_forward_stop(objective, config, n_eff=200.0, p_candidates=50)[0]
+    0
     """
     validate_auto_k_config(config)
     if config.k_method != "forward_stop":

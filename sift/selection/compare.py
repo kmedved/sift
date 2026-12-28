@@ -10,10 +10,13 @@ from typing import Any, Callable, Hashable, Literal, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from sklearn import get_config
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.utils.metadata_routing import get_routing_for_object
 
 from sift._metadata import resolve_row_metadata
 from sift.scoring import (
@@ -33,6 +36,7 @@ from sift.selection.path_eval import (
     _accepts_keyword,
     _build_splits,
     _fit_estimator,
+    _has_explicit_keyword,
     _to_estimator,
     resolve_event_end,
 )
@@ -237,6 +241,39 @@ def _selector_accepts_row_context(selector, name: str) -> bool:
     return True
 
 
+def _pipeline_fit_kwargs(pipeline: Pipeline, metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Address row metadata to the Pipeline steps that take it.
+
+    ``Pipeline.fit`` declares ``**params`` but rejects bare names: it wants
+    ``step__name`` keys, or requested names under sklearn metadata routing.
+    """
+    kwargs: dict[str, Any] = {}
+    if get_config()["enable_metadata_routing"]:
+        router = get_routing_for_object(pipeline)
+        for name, value in metadata.items():
+            if value is None:
+                continue
+            try:
+                router.validate_metadata(method="fit", params={name: value})
+            except TypeError:  # no step can receive it
+                continue
+            kwargs[name] = value
+        return kwargs
+    for step_name, step in pipeline.steps:
+        if step is None or isinstance(step, str):
+            continue
+        step_metadata = dict(metadata)
+        if not isinstance(step, Pipeline):
+            # Meta-transformers such as ColumnTransformer take **params only to
+            # reject or blindly forward row context, so require it by name.
+            for name in ("groups", "time"):
+                if not _has_explicit_keyword(step.fit, name):
+                    step_metadata[name] = None
+        for name, value in _fit_kwargs(step, **step_metadata).items():
+            kwargs[f"{step_name}__{name}"] = value
+    return kwargs
+
+
 def _fit_kwargs(
     selector,
     *,
@@ -244,6 +281,10 @@ def _fit_kwargs(
     groups,
     time,
 ) -> dict[str, Any]:
+    if isinstance(selector, Pipeline):
+        return _pipeline_fit_kwargs(
+            selector, {"sample_weight": sample_weight, "groups": groups, "time": time}
+        )
     kwargs: dict[str, Any] = {}
     if sample_weight is not None and _accepts_keyword(selector.fit, "sample_weight"):
         kwargs["sample_weight"] = sample_weight
@@ -1030,6 +1071,12 @@ def compare(
         Split groups, and selector ``fit`` groups when the fitted object
         accepts them. SIFT fixed-k filter wrappers and ``KnockoffSelector``
         do not receive ``groups``; Stability and other accepting selectors do.
+        In an sklearn ``Pipeline`` selector, each step whose ``fit`` names
+        ``groups`` receives them under the same rule, and a pipeline with no
+        such step uses them for splitting only. ``time`` is forwarded to
+        steps the same way, and ``sample_weight`` goes to every accepting
+        step. With sklearn metadata routing enabled, the steps' own
+        ``set_fit_request`` choices decide instead.
     time : array-like or str, optional
         Selector ``fit`` time when accepted, and forwarded to ``cv.split``
         when that splitter declares a ``time`` argument (purged time-series

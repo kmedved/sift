@@ -76,9 +76,26 @@ class AutoKConfig:
         Largest k any rule may return; positive integer. Every rule clamps it
         to the realized path or curve length.
     min_k : int, default 5
-        Smallest k any rule may return; non-negative integer and ``<= max_k``.
-        Discovery-flavored rules need ``min_k=0`` to be able to answer "no
-        features at all".
+        Lower bound on k; non-negative integer and ``<= max_k``. Like
+        ``max_k``, it is clamped to the realized path or curve length. What
+        happens when the rule wants fewer features depends on ``k_method``:
+
+        - **Floor** (every rule not listed below): the result is at least
+          ``min_k``, because a smaller pick is raised to it or shorter
+          prefixes are never scored. ``'chi2_stop'``, ``'penalized_objective'``,
+          ``'k_posterior'``, ``'perm_gap'``, ``'changepoint'``,
+          ``'stability'``, and ``'xfit_objective'`` need ``min_k=0`` to be
+          able to answer "no features at all".
+        - **Eligibility bound** (``'forward_stop'``): prefixes shorter than
+          ``min_k`` are never accepted, and nothing is raised to it. If no
+          prefix of at least ``max(1, min_k)`` features passes, the result is
+          0, even when a shorter one would have passed. Use ``min_k=0``
+          (equivalent to 1 here) unless you want that; the default 5 can turn a
+          four-feature discovery into an empty one.
+        - **Not a bound on the result** (``'knockoff_path'``,
+          ``'consensus'``, whose member median is not floored, and the EBIC
+          and permutation-gap branches of ``'auto'``): these can return fewer
+          than ``min_k`` features, including none.
     val_frac : float, default 0.2
         Time-holdout validation fraction, in (0, 1). Read by ``'evaluate'``,
         ``'gaussian_cv'``, and ``'xfit_objective'`` under
@@ -278,7 +295,8 @@ class AutoKConfig:
     (``evaluate``). ``predictive(n_folds=...)`` maps to ``xfit_folds`` only.
     Router branches override method-specific floors (``min_k=0`` for EBIC and
     permutation-gap stops, at least 1 for Gaussian CV curves), so pass an
-    explicit ``k_method`` when a hard ``min_k`` matters.
+    explicit ``k_method`` that treats ``min_k`` as a floor when a hard
+    minimum matters.
 
     Examples
     --------
