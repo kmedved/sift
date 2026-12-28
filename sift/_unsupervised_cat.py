@@ -63,6 +63,20 @@ def require_unsupervised_auto_k(method: str | None) -> None:
     )
 
 
+def _string_codes(
+    observed: np.ndarray, positive: np.ndarray | None = None
+) -> tuple[np.ndarray, list[tuple]] | None:
+    """Factorize strings and missing values in first (positive) occurrence order."""
+    if pd.api.types.infer_dtype(observed, skipna=True) != "string":
+        return None
+    if positive is not None:
+        observed = observed[positive]
+    # A distinct non-string forces object hashing: pandas' string hash table
+    # can conflate strings after an embedded NUL. Discard the extra level.
+    codes, levels = pd.factorize(np.append(observed, 0), sort=False, use_na_sentinel=False)
+    return codes[:-1], [_onehot_level_identity(value) for value in levels[:-1]]
+
+
 def _positive_mass(series: pd.Series, weights: np.ndarray) -> dict[tuple, float]:
     """Accumulate positive-weight mass with a safe scale before summation.
 
@@ -72,7 +86,6 @@ def _positive_mass(series: pd.Series, weights: np.ndarray) -> dict[tuple, float]
     integer-replication invariant) without float32 quantization.
     """
     observed = series.to_numpy(dtype=object, copy=False)
-    identities = [_onehot_level_identity(value) for value in observed]
     w = np.asarray(weights, dtype=np.float64).reshape(-1)
     positive = w > 0.0
     if not np.any(positive):
@@ -80,6 +93,13 @@ def _positive_mass(series: pd.Series, weights: np.ndarray) -> dict[tuple, float]
     scale = float(np.max(w[positive]))
     if not np.isfinite(scale) or scale <= 0.0:
         return {}
+    strings = _string_codes(observed, positive)
+    if strings is not None:
+        codes, identities = strings
+        totals = np.bincount(codes, weights=w[positive] / scale)
+        return dict(zip(identities, totals.tolist()))
+
+    identities = [_onehot_level_identity(value) for value in observed]
     mass: dict[tuple, float] = {}
     for ident, weight, keep in zip(identities, w, positive):
         if not keep:
@@ -371,8 +391,14 @@ class UnsupervisedCatEncoder(BaseEstimator, TransformerMixin):
         mapping: dict[tuple, float] = spec["mapping"]
         unknown = float(spec["unknown"])
         observed = series.to_numpy(dtype=object, copy=False)
-        out = np.empty(len(series), dtype=np.float64)
-        for i, value in enumerate(observed):
-            ident = _fitted_level_identity(_onehot_level_identity(value), mapping)
-            out[i] = unknown if ident is None else mapping[ident]
+        strings = _string_codes(observed)
+        if strings is not None:
+            codes, identities = strings
+            values = np.array([mapping.get(ident, unknown) for ident in identities])
+            out = values[codes]
+        else:
+            out = np.empty(len(series), dtype=np.float64)
+            for i, value in enumerate(observed):
+                ident = _fitted_level_identity(_onehot_level_identity(value), mapping)
+                out[i] = unknown if ident is None else mapping[ident]
         return pd.Series(out, index=series.index, name=series.name, dtype=np.float64)
