@@ -598,6 +598,39 @@ def _corr_prune_candidates(
     return keep, pruned
 
 
+def _refill_pruned_candidates(
+    Z: np.ndarray,
+    w: np.ndarray,
+    ranked: np.ndarray,
+    candidates: np.ndarray,
+    top_m: int,
+    threshold: float,
+) -> tuple[np.ndarray, int]:
+    """Continue the ranked discovery walk and return the panel and scan length."""
+    kept = candidates.tolist()
+    w_sum = float(w.sum())
+    block_size = min(top_m, 256)
+    for start in range(top_m, ranked.size, block_size):
+        chunk = ranked[start : start + block_size]
+        Z_chunk = Z[:, chunk]
+        cross = Z_chunk.T @ (Z[:, kept] * w[:, None]) / w_sum
+        positions = np.flatnonzero(~(np.abs(cross) >= threshold).any(axis=1))
+        if not positions.size:
+            continue
+
+        # Only survivors of the cross-check can prune later columns in this chunk.
+        gram = weighted_corr_matrix(Z_chunk[:, positions], w)
+        active = np.ones(positions.size, dtype=bool)
+        for i, pos in enumerate(positions):
+            if not active[i]:
+                continue
+            kept.append(int(chunk[pos]))
+            if len(kept) == top_m:
+                return np.asarray(kept, dtype=np.int64), start + int(pos) + 1
+            active[i + 1 :] &= ~(np.abs(gram[i + 1 :, i]) >= threshold)
+    return np.asarray(kept, dtype=np.int64), ranked.size
+
+
 def _require_valid_include(
     include_arr: np.ndarray, valid_original: np.ndarray, feature_names: list[str]
 ) -> None:
@@ -726,9 +759,6 @@ def select_binary_logistic_path(
         top_m_eff = min(top_m_eff, len(finite))
     ranked = _rank_desc(univariate_scores[finite], finite) if finite.size else np.empty(0, dtype=np.int64)
     screened = ranked[:top_m_eff]
-    for local_idx in ranked[top_m_eff:]:
-        dropped[feature_names[int(valid_original[local_idx])]] = "outside_top_m"
-
     candidates, pruned = _corr_prune_candidates(
         Z,
         w,
@@ -737,6 +767,14 @@ def select_binary_logistic_path(
         corr_prune,
         tie_break_indices=valid_original[screened] if screened.size else screened,
     )
+    scanned = top_m_eff
+    if corr_prune is not None and candidates.size < top_m_eff < ranked.size:
+        candidates, scanned = _refill_pruned_candidates(
+            Z, w, ranked, candidates, top_m_eff, corr_prune
+        )
+        pruned = set(ranked[:scanned]).difference(candidates)
+    for local_idx in ranked[scanned:]:
+        dropped[feature_names[int(valid_original[local_idx])]] = "outside_top_m"
     for local_idx in pruned:
         dropped[feature_names[int(valid_original[local_idx])]] = "corr_pruned"
 

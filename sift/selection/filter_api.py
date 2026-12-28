@@ -1675,6 +1675,10 @@ def select_cefsplus_binary(
     corr_prune : float or None, default None
         Absolute weighted feature-correlation pruning threshold in ``(0, 1]``.
         ``None`` means no pruning, which keeps possible suppressor pairs.
+        When screening individual columns, a float drops candidates whose
+        absolute correlation with a higher-ranked survivor reaches the
+        threshold.  Lower-ranked candidates refill the panel until ``top_m``
+        survive or the discovery pool runs out.
     groups : ndarray of shape (n_samples,), str, or None, default None
         Group labels defining auto-k validation splits, or the name of a
         DataFrame column to use as such (the column is then removed from the
