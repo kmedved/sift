@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed defaults
+
+- **Classic `select_mrmr` considers more columns by default.** With `top_m`
+  unset, up to 2,000 candidate columns now compete, instead of the
+  `max(5 * k, 250)` most relevant. Above 2,000 it keeps 2,000, distinct columns
+  first, like `select_cefsplus`. **Default selections can change on any table
+  wider than the old cutoff.** `MRMRSelector`, CatBoost's `"mrmr"` prefilter and
+  its `"cefsplus"` prefilter for classification follow the new default. Pass
+  `top_m=max(5 * k, 250)` (`max_k` instead of `k` for auto-k) for the previous
+  screening. JMI, JMIM, Gaussian mRMR, `select_cached(method="mrmr_*")` and
+  binary log-loss CEFS+ keep their defaults. (#184)
+
 ### Correctness and leakage fixes
 
 These can change results for the calls they name.
