@@ -76,11 +76,14 @@ class FeatureCache:
         This provenance flag is what lets consumers refuse to treat a
         positional cache as if it carried real DataFrame labels, so a cache
         without it is rejected as too old.
+    positive_row_idx : ndarray of shape (n_positive_rows,), int or None, default None
+        Original row positions with positive weight, in increasing order
+        before subsampling. ``None`` means all original rows had positive weight.
 
     Attributes
     ----------
     Z, Rxx, valid_cols, row_idx, sample_weight, n_rows_original, feature_names,
-    feature_names_are_synthetic
+    feature_names_are_synthetic, positive_row_idx
         The constructor parameters above, stored as-is.
 
     See Also
@@ -134,6 +137,7 @@ class FeatureCache:
     n_rows_original: int
     feature_names: list[str] | None = None
     feature_names_are_synthetic: bool = False
+    positive_row_idx: np.ndarray | None = None
 
 
 def build_cache(
@@ -359,6 +363,7 @@ def build_cache(
         n_rows_original=n,
         feature_names=feature_names,
         feature_names_are_synthetic=feature_names_are_synthetic,
+        positive_row_idx=positive if positive.size < n else None,
     )
 
 
