@@ -12,7 +12,7 @@ import pytest
 
 import sift
 from sift import BorutaSelector, select_cefsplus, select_jmi, select_jmim, select_mrmr
-from sift._preprocess import TargetCVEncoder
+from sift._preprocess import BalancedBinaryWeights, TargetCVEncoder
 from sift.selection.auto_k import AutoKConfig, select_k_auto
 
 
@@ -220,6 +220,32 @@ def test_balanced_target_cv_uses_only_past_class_counts():
         return_result=True,
     )
     np.testing.assert_allclose(result.ranking_["score"], reference.ranking_["score"])
+
+
+@pytest.mark.parametrize("smooth", ["auto", 5.0])
+def test_balanced_target_cv_zero_weight_rows_match_dropping_them(smooth):
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"category": rng.choice(["a", "b", "c"], size=60)})
+    y = (rng.random(60) < 0.4).astype(float)
+    weight = np.where(np.arange(60) % 2, rng.uniform(0.5, 2.0, size=60), 0.0)
+    active = weight > 0.0
+    probe = pd.DataFrame({"category": ["a", "b", "c", "unseen"]})
+    padded, dropped = (
+        TargetCVEncoder(["category"], target_type="binary", smooth=smooth) for _ in range(2)
+    )
+    training = padded.fit_transform(
+        X, y, sample_weight=weight, balance=BalancedBinaryWeights(weight)
+    )
+    expected = dropped.fit_transform(
+        X[active],
+        y[active],
+        sample_weight=weight[active],
+        balance=BalancedBinaryWeights(weight[active]),
+    )
+    pd.testing.assert_frame_equal(training[active], expected, check_exact=True)
+    pd.testing.assert_frame_equal(
+        padded.transform(probe), dropped.transform(probe), check_exact=True
+    )
 
 
 def test_target_cv_auto_smoothing_still_rejects_a_massless_fit():

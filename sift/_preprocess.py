@@ -614,7 +614,7 @@ class LeaveOneOutLogitEncoder:
             )
         return series
 
-    def _validate_binary_y(self, y) -> np.ndarray:
+    def _validate_binary_y(self, y, active: np.ndarray) -> np.ndarray:
         y_arr = np.asarray(y).ravel()
         if pd.isna(y_arr).any():
             raise ValueError("loo_logit encoding requires a binary target without missing values")
@@ -631,7 +631,9 @@ class LeaveOneOutLogitEncoder:
             if set(unique_num.tolist()) == {0.0, 1.0}:
                 return y_num
 
-        unique = pd.unique(y_arr)
+        # Classes are coded in order of appearance, positive-weight rows first, so
+        # a leading zero-weight row cannot swap them.
+        unique = pd.unique(np.concatenate([y_arr[active], y_arr[~active]]))
         if len(unique) != 2:
             raise ValueError("loo_logit encoding requires exactly two target classes")
         mapping = {unique[0]: 0.0, unique[1]: 1.0}
@@ -641,24 +643,35 @@ class LeaveOneOutLogitEncoder:
         p_clipped = np.clip(p, self.clip_min, self.clip_max)
         return np.log(p_clipped / (1.0 - p_clipped))
 
-    def _validate_sample_weight(self, sample_weight, n: int) -> np.ndarray:
-        return ensure_weights(sample_weight, n, normalize=True)
+    def _fit_rows(
+        self, X: pd.DataFrame, y_arr: np.ndarray, weights: np.ndarray, active: np.ndarray
+    ) -> None:
+        """Fit the prior and category maps on the positive-weight rows alone.
 
-    def fit(self, X: pd.DataFrame, y, sample_weight=None):
-        y_arr = self._validate_binary_y(y)
-        w = self._validate_sample_weight(sample_weight, len(y_arr))
+        ``smoothing`` counts rows of mean weight, so a zero-weight row included
+        in that mean would inflate every other row and weaken the smoothing.
+        """
+        w = ensure_weights(weights[active], int(active.sum()), normalize=True)
+        y_arr = y_arr[active]
         self.global_prior_ = float(np.sum(w * y_arr) / np.sum(w))
         self.global_logit_ = float(self._logit(self.global_prior_))
         self.category_maps_: dict[str, dict[object, float]] = {}
 
         for col in self.cols:
-            series = self._series_with_missing_sentinel(self._get_column_series(X, col))
+            series = self._series_with_missing_sentinel(
+                self._get_column_series(X, col)[active]
+            )
             codes, uniques = pd.factorize(series, sort=False)
             counts = np.bincount(codes, weights=w)
             sums = np.bincount(codes, weights=w * y_arr)
             p = (sums + self.smoothing * self.global_prior_) / (counts + self.smoothing)
             enc = self._logit(p)
             self.category_maps_[col] = dict(zip(uniques.tolist(), enc.tolist()))
+
+    def fit(self, X: pd.DataFrame, y, sample_weight=None):
+        weights = ensure_weights(sample_weight, np.size(y), normalize=False)
+        active = weights > 0.0
+        self._fit_rows(X, self._validate_binary_y(y, active), weights, active)
         return self
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
@@ -670,9 +683,12 @@ class LeaveOneOutLogitEncoder:
         return X_out
 
     def fit_transform(self, X: pd.DataFrame, y, sample_weight=None) -> pd.DataFrame:
-        y_arr = self._validate_binary_y(y)
-        w = self._validate_sample_weight(sample_weight, len(y_arr))
-        self.fit(X, y_arr, sample_weight=w)
+        weights = ensure_weights(sample_weight, np.size(y), normalize=False)
+        active = weights > 0.0
+        y_arr = self._validate_binary_y(y, active)
+        w = np.zeros_like(weights)
+        w[active] = ensure_weights(weights[active], int(active.sum()), normalize=True)
+        self._fit_rows(X, y_arr, w, active)
         X_out = X.copy()
 
         for col in self.cols:
@@ -1405,7 +1421,10 @@ class TargetCVEncoder(TransformerMixin, BaseEstimator):
         # In prefix evaluation this fit covers just the outer training
         # partition, while the scoring weights came from the whole path.
         if balance is not None and y_values.min() != y_values.max():
-            raw_weights = balance.resolve(y_values)
+            # Balanced weights have mean 1, so zero-weight rows must stay out of
+            # the mean: the smoothing depends on the scale.
+            raw_weights = np.zeros_like(raw_weights)
+            raw_weights[active] = balance.take(active).resolve(y_values[active])
         self.category_maps_, self.global_prior_ = self._fit_custom_maps(
             X,
             y_values,
