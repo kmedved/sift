@@ -406,34 +406,27 @@ def _group_time_holdout_split(
 
     Returns (train_indices, test_indices).
     """
-    train_idx = []
-    test_idx = []
-
     groups = np.asarray(groups).reshape(-1)
     time = np.asarray(time).reshape(-1)
-    missing = np.asarray(pd.isna(groups), dtype=bool)
-    group_values = list(pd.unique(groups[~missing]))
-    if missing.any():
-        group_values.append(None)
+    # Keep first-seen group order, with all missing labels in one final group.
+    codes, labels = pd.factorize(groups, sort=False)
+    codes[codes == -1] = len(labels)
+    counts = np.bincount(codes)
+    ends = counts.cumsum()
 
-    for g in group_values:
-        if g is None:
-            idx = np.flatnonzero(missing)
-        else:
-            idx = np.flatnonzero((groups == g) & ~missing)
-        idx = idx[np.argsort(time[idx], kind="mergesort")]
-        n = len(idx)
-        if n <= 1:
-            train_idx.append(idx)
-            continue
-        n_test = max(1, int(np.ceil(n * test_size)))
-        n_test = min(n_test, n - 1)
-        train_idx.append(idx[:-n_test])
-        test_idx.append(idx[-n_test:])
+    if time.dtype.kind == "O":
+        # Object timestamps may only be comparable within each group.
+        order = np.argsort(codes, kind="stable")
+        for start, end in zip(ends - counts, ends):
+            rows = order[start:end]
+            rows[:] = rows[np.argsort(time[rows], kind="mergesort")]
+    else:
+        order = np.lexsort((time, codes))
 
-    train = np.concatenate(train_idx) if train_idx else np.array([], dtype=np.int64)
-    test = np.concatenate(test_idx) if test_idx else np.array([], dtype=np.int64)
-    return train, test
+    # A singleton stays in training even when the requested fraction rounds up.
+    n_test = np.clip(np.ceil(counts * test_size), 1, counts - 1).astype(np.intp)
+    is_test = np.arange(order.size) >= (ends - n_test)[codes[order]]
+    return order[~is_test], order[is_test]
 
 
 def _poisson_binom_pmf(ps: np.ndarray) -> np.ndarray:
