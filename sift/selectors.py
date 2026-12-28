@@ -1379,8 +1379,10 @@ class MRMRSelector(_BaseSelector):
         minus mean redundancy.
     top_m : int or None, default=None
         Keep only the ``top_m`` most relevant valid candidates before the
-        greedy loop. ``None`` resolves to ``max(5 * k, 250)``, never below
-        ``k``.
+        greedy loop, never fewer than ``k``. ``None`` with
+        ``estimator="classic"`` keeps every candidate column up to 2,000, and
+        above that 2,000 with near-copies of better-ranked columns taken last;
+        with ``estimator="gaussian"`` it resolves to ``max(5 * k, 250)``.
     cat_features : list of str or None, default=None
         Categorical column names to encode. ``None`` auto-detects ``object``,
         ``category`` and ``string`` DataFrame columns. Unused when

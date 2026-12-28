@@ -14,6 +14,7 @@ from sift._numba import njit_optional_cache
 from sift._progress import ProgressCallback, report_progress
 from sift._preprocess import ensure_weights, validate_k
 from sift.selection.conditioning import UnusableIncludeError, no_variation_include_template
+from sift.selection.panel import _block_candidate_order, _distinct_first
 
 FLOOR = 1e-6
 MrmrBackend = Literal["auto", "serial", "blas", "processes"]
@@ -603,6 +604,54 @@ def _mrmr_loop_processes(
                 )
 
     return selected[:count]
+
+
+def distinct_first_candidates(
+    X: np.ndarray,
+    relevance: np.ndarray,
+    w: np.ndarray,
+    *,
+    width: int,
+    min_units: int,
+    include_idx: np.ndarray,
+    candidate_idx: np.ndarray | None,
+    blocks: list[np.ndarray] | None,
+) -> np.ndarray | None:
+    """Narrow mRMR's discovery pool to ``width`` columns, taking near-copies last.
+
+    This is the automatic CEFS+ screen (see ``_distinct_first``) ranked by
+    ``relevance``, with near-copies measured by the weighted Pearson
+    correlation mRMR uses for redundancy. ``candidate_idx`` comes back
+    unchanged when the columns with positive relevance already fit.
+    """
+    pool = relevance > 0
+    if candidate_idx is not None:
+        allowed = np.zeros(pool.size, dtype=bool)
+        allowed[candidate_idx] = True
+        pool &= allowed
+    pool[include_idx] = False
+    members = None
+    if blocks is not None and any(len(block) > 1 for block in blocks):
+        members = [block for block in blocks if pool[block].any()]
+        cand = _block_candidate_order(relevance, members, top_m=len(members))
+    else:
+        cand = np.flatnonzero(pool)
+    if cand.size <= width:
+        return candidate_idx
+    cand = _distinct_first(
+        cand,
+        relevance,
+        w,
+        width=width,
+        min_units=min_units,
+        R_all=None,
+        columns=lambda cols: _standardize_columns_weighted(
+            X[:, cols].astype(np.float64, copy=False), w
+        ),
+        protect=include_idx,
+        block_members=members,
+    )
+    return np.sort(cand)
 
 
 def mrmr_select(

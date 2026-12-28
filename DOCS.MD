@@ -325,7 +325,7 @@ selected = select_mrmr(
     estimator="classic",      # "classic" or "gaussian"
     relevance="f",            # classic only: "f", "rf"; classification adds "ks"
     formula="quotient",       # "quotient" or "difference"
-    top_m=None,               # resolves to max(5*k, 250)
+    top_m=None,               # automatic: up to 2,000 candidate columns
     sample_weight=None,
     subsample=50_000,
     random_state=0,
@@ -355,8 +355,14 @@ Key options:
   ranks candidates by copula Gaussian mutual information and ignores the
   argument, so `relevance="f"` and `relevance="rf"` return the same features
   there.
-- `top_m`: prefilters candidates by relevance before greedy selection. `None`
-  is a default rather than "keep everything": it resolves to `max(5*k, 250)`.
+- `top_m`: prefilters candidates by relevance before greedy selection. With
+  `estimator="classic"`, the default `None` is automatic. Up to 2,000 candidate
+  columns, all of them compete. Above that, SIFT keeps 2,000: distinct columns
+  first in relevance order (skipping any with absolute correlation of at least
+  0.98 to a kept one), then the best-ranked near-copies if slots remain. Pass
+  `top_m=max(5*k, 250)` (`max_k` in place of `k` for auto-k) for the default
+  used through 2.3. With `estimator="gaussian"`, `None` still resolves to
+  `max(5*k, 250)`.
 - `cache`: accepted only with `estimator="gaussian"`; the classic route raises
   `ValueError: cache is supported only with estimator='gaussian'`.
 - `subsample`: caps rows used by the filter path. Use `None` to use all rows.
@@ -3011,11 +3017,11 @@ CatBoost:
 ## Performance Notes
 
 - Use `top_m` for wide datasets. Most classic/Gaussian filter selectors default
-  `top_m` to `max(5*k, 250)`. `select_cefsplus` and
-  `select_cached(method="cefsplus")` consider up to 2,000 candidate columns
-  instead; auto-k methods that rebuild the panel for each fold,
-  bootstrap or permutation repeat that work, so a smaller `top_m` speeds them
-  up most. `select_cefsplus_binary` leaves `top_m=None` as
+  `top_m` to `max(5*k, 250)`. `select_cefsplus`,
+  `select_cached(method="cefsplus")` and classic `select_mrmr` consider up to
+  2,000 candidate columns instead; auto-k methods that rebuild the panel for
+  each fold, bootstrap or permutation repeat that work, so a smaller `top_m`
+  speeds them up most. `select_cefsplus_binary` leaves `top_m=None` as
   "all finite candidates"; for `k="auto"` it builds the binary path to
   `AutoKConfig.max_k`. Set `top_m` explicitly for wide binary screens.
 - Use `sample_rows` / `smart_sample` to keep the informative 20% of a large
