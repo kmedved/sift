@@ -1070,7 +1070,9 @@ repeat or invent those warnings.
 - `k_method="penalized_objective"` chooses from a CEFS+ proxy objective without
   validation context. Gaussian CEFS+ uses `n_eff * O_k - penalty * k`, where
   `O_k` is the log-det Gaussian MI proxy. Binary CEFS+ log-loss uses
-  `2 * G_k - penalty * k`, where `G_k` is a prefix log-likelihood gain. This is
+  `c * G_k - penalty * k`, where `G_k` is a prefix log-likelihood gain and
+  `c = 2 * sum(w * r^2) / sum(w^2 * r^2)`, with mean-one weights `w` and
+  intercept-model residuals `r`; `c` is `2.0` under uniform weights. This is
   proxy-objective IC selection, not downstream-performance optimization.
   `objective_penalty="ebic"` and `"ric"` add multiplicity-aware penalties for
   wide screens; EBIC/RIC use Kish effective sample size by default. EBIC is the

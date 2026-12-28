@@ -902,8 +902,10 @@ def select_k_penalized_objective(
     objective_scale : float or {'n_eff'}
         Multiplier turning the objective into a log-likelihood scale.
         ``'n_eff'`` uses the resolved effective sample size (Gaussian CEFS+);
-        binary log-likelihood/score-test gains pass ``2.0`` by Wilks. Must be
-        finite.
+        binary log-likelihood/score-test gains pass
+        ``2 * sum(w * r**2) / sum(w**2 * r**2)``, with mean-one weights ``w``
+        and intercept-model residuals ``r``, which is Wilks' ``2.0`` under
+        uniform weights. Must be finite.
     n_samples : int
         Row count used to normalize ``sample_weight`` and to derive the
         effective sample size.
@@ -1180,7 +1182,9 @@ def select_k_posterior(
     objective_scale : float or {'n_eff'}
         Multiplier turning the objective into a log-likelihood scale.
         ``'n_eff'`` uses the resolved effective sample size; binary CEFS+
-        gains pass ``2.0``. Must be finite.
+        gains pass ``2 * sum(w * r**2) / sum(w**2 * r**2)``, with mean-one
+        weights ``w`` and intercept-model residuals ``r``, which is ``2.0``
+        under uniform weights. Must be finite.
     n_samples : int
         Row count used to normalize ``sample_weight`` and derive the
         effective sample size.

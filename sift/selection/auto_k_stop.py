@@ -536,7 +536,9 @@ def select_k_changepoint(
     objective_scale : float
         Multiplier turning a gain into a chi-square-scale statistic. Gaussian
         CEFS+ passes the effective sample size; binary CEFS+ log-likelihood or
-        score-test gains pass ``2.0`` by Wilks. Must be positive and finite.
+        score-test gains pass ``2 * sum(w * r**2) / sum(w**2 * r**2)``, with
+        mean-one weights ``w`` and intercept-model residuals ``r``, which is
+        Wilks' ``2.0`` under uniform weights. Must be positive and finite.
     n_eff : float
         Effective sample size. Caps the evaluated path at
         ``floor(n_eff) - 2`` steps; a non-finite value disables that cap.

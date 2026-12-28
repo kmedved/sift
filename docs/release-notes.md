@@ -1,5 +1,80 @@
 # Release Notes
 
+## Unreleased
+
+### Correctness and leakage fixes
+
+These can change results for the calls they name.
+
+**Zero-weight rows and sample weights**
+
+- Weighted `select_cefsplus_binary(k="auto")` with the `penalized_objective`,
+  `k_posterior` or `changepoint` rule no longer admits noise features. The rules
+  scaled log-likelihood gains by a fixed `2.0`, which is right only for uniform
+  weights. They now use `2 * sum(w * r^2) / sum(w^2 * r^2)`, where `r` is the
+  intercept-model residual. With balanced class weights on 200 noise and 3
+  signal features, mean noise picks fell from 21–25 to under 1 with every signal
+  kept. Unweighted scaling is still `2.0`. (#173)
+- `BorutaSelector` drops zero-weight rows before imputation, shadow permutation
+  and held-out splits, so their values no longer reach the other rows.
+  Time-aware `target_cv` gives its warm-up rows zero weight, so Boruta now
+  excludes those rows even when you pass no weights. (#180)
+- Zero-weight rows no longer change `cat_encoding="loo_logit"` smoothing or its
+  label order, or the inference values of `target_cv` with
+  `class_weight="balanced"`. (#182)
+- Binary CEFS+ scales weights to mean one over positive-weight rows only, so
+  zero-weight rows no longer change `target_cv` smoothing in
+  `CEFSPlusBinarySelector`. (#183)
+
+**Group labels**
+
+- Auto-k `group_cv` splits accept object `groups` that mix integers and strings,
+  in `evaluate`, `gaussian_cv`, `xfit_objective` and nested auto-k. Missing
+  labels raise `ValueError`. Splits for labels of one type are unchanged. (#181)
+- `permutation_importance`, Boruta shadows and the auto-k permutation null accept
+  object group labels that mix `None` with integers or strings. All missing
+  labels form one group; each `NaN` in an object column was previously its own
+  group. (#177)
+
+**Selectors and comparison**
+
+- `compare()` passes `groups`, `time` and `sample_weight` to the scikit-learn
+  `Pipeline` steps that accept them, instead of failing in `Pipeline.fit`. If no
+  step takes `groups`, they only define the splits. (#172)
+- `get_feature_names_out()` works on a `Pipeline` whose earlier step returns an
+  ndarray, such as a default `StandardScaler`, for all ten scikit-learn-style
+  selectors. `compare()` now accepts those pipelines too. (#176)
+- `catboost_select`, `catboost_regression` and `catboost_classif` accept integer
+  `cat_features` and `text_features`: positions in `X`, or labels when `X` has
+  any integer column label. Integer-labelled frames no longer fail or mark the
+  wrong column, the default `algorithm="shap"` works on `pd.DataFrame(ndarray)`,
+  and `feature_importances` keeps the original integer labels. (#174)
+- `StabilitySelector.get_feature_info()`, `get_coef_stability()` and
+  `plot_frequencies()` mark only the features kept under `max_features`. (#179)
+- `StabilitySelector` accepts nullable pandas columns containing `pd.NA`.
+  `transform()` returns `float64` with `NaN` where it would have returned an
+  object array with missing values. (#179)
+
+### Compatibility
+
+- scikit-learn 1.10 is supported. `StabilitySelector(task="classification")` and
+  `stability_classif` no longer crash there, and classification
+  `k_method="evaluate"` no longer triggers its `C` deprecation warning. (#178)
+
+### Performance
+
+Scores, selections and seeded results are unchanged.
+
+- Binned JMI/JMIM scoring is about 2.0–3.4× faster. (#175)
+- `permutation_importance` is about 1.5–2.4× faster for `Ridge` and
+  `LinearRegression` with the named regression scorers. (#177)
+
+### Documentation
+
+- `AutoKConfig` and `select_k_forward_stop` say which rules treat `min_k` as a
+  floor. `forward_stop` does not: it returns 0 if no prefix of at least `min_k`
+  features passes. (#172)
+
 ## 2.3.0 (2026-12-27)
 
 ### Changed defaults
