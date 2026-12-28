@@ -89,7 +89,11 @@ from sift.selection.conditioning import (
     require_supported_auto_k,
 )
 from sift.selection.loops import jmi_select, mrmr_select
-from sift.selection.panel import build_candidate_panel
+from sift.selection.panel import (
+    CorrPrune,
+    build_candidate_panel,
+    resolve_cefsplus_screen,
+)
 from sift.selection.proxies import proxy_frame_from_panel, reject_unavailable_proxy_positions
 from sift.selection.within import (
     as_float_feature_matrix,
@@ -320,7 +324,7 @@ def make_fixed_gaussian(method_func: GaussianMethod) -> Callable[["FilterContext
         cache, _, _, target_cv_metadata, y_sel, X_pre = _cache_for_gaussian(ctx)
         method = method_func(ctx)
         k = int(ctx.k)
-        top_m = _default_top_m(_kw(ctx, "top_m"), k)
+        top_m, corr_prune = _gaussian_screen(ctx, method, k)
         if _kw(ctx, "verbose"):
             logger.info(f"{ctx.spec.display_name}: selecting {k} features (top_m={top_m})")
         if ctx.request.return_result:
@@ -330,7 +334,7 @@ def make_fixed_gaussian(method_func: GaussianMethod) -> Callable[["FilterContext
                 k,
                 method=method,
                 top_m=top_m,
-                corr_prune=_kw(ctx, "corr_prune", "auto"),
+                corr_prune=corr_prune,
                 return_indices=True,
                 return_objective=True,
                 callback=ctx.request.callback,
@@ -346,7 +350,7 @@ def make_fixed_gaussian(method_func: GaussianMethod) -> Callable[["FilterContext
                 k,
                 method=method,
                 top_m=top_m,
-                corr_prune=_kw(ctx, "corr_prune", "auto"),
+                corr_prune=corr_prune,
                 return_indices=True,
                 callback=ctx.request.callback,
                 include=_kw(ctx, "include"),
@@ -367,6 +371,7 @@ def make_fixed_gaussian(method_func: GaussianMethod) -> Callable[["FilterContext
             method=method,
             k=k,
             top_m=top_m,
+            corr_prune=corr_prune,
             selected_indices=selected_indices,
             y=y_sel,
         )
@@ -436,7 +441,8 @@ def make_auto_gaussian(
             k_method=ctx.auto_k_config.k_method,
             strategy=ctx.auto_k_config.strategy,
         )
-        top_m = _default_top_m(_kw(ctx, "top_m"), int(ctx.auto_k_config.max_k))
+        method = method_func(ctx)
+        top_m, corr_prune = _gaussian_screen(ctx, method, int(ctx.auto_k_config.max_k))
         if _kw(ctx, "verbose"):
             logger.info(
                 f"{ctx.spec.display_name} auto-k ({auto_k_mode_label(ctx.auto_k_config)}): "
@@ -452,7 +458,6 @@ def make_auto_gaussian(
             effective_weight,
             feature_names=ctx.feature_names,
         )
-        method = method_func(ctx)
         encoding_eval_weight = auto_k_module._ENCODING_WEIGHT_INHERIT
         encoding_orig_weight = None
         encoding_weight_explicit = bool(
@@ -488,7 +493,7 @@ def make_auto_gaussian(
             source_time=ctx.time,
             cat_features=cat_features,
             cat_encoding=_kw(ctx, "cat_encoding"),
-            corr_prune=_kw(ctx, "corr_prune", "auto"),
+            corr_prune=corr_prune,
             feature_names=ctx.feature_names,
             verbose=_kw(ctx, "verbose"),
             callback=ctx.request.callback,
@@ -544,6 +549,7 @@ def make_auto_gaussian(
             method=method,
             k=int(ctx.auto_k_config.max_k),
             top_m=top_m,
+            corr_prune=corr_prune,
             selected_indices=selected_indices,
             y=y_sel,
         )
@@ -606,6 +612,7 @@ def _gaussian_proxy_correlations(
     method: str,
     k: int,
     top_m: int,
+    corr_prune: CorrPrune,
     selected_indices: list[int] | None,
     y=None,
 ) -> pd.DataFrame | None:
@@ -642,7 +649,7 @@ def _gaussian_proxy_correlations(
         ctx.request.y if y is None else y,
         k,
         top_m=top_m,
-        corr_prune=_kw(ctx, "corr_prune", "auto"),
+        corr_prune=corr_prune,
         method=method,
         protect_valid=protect,
         pool_valid=pool,
@@ -1479,6 +1486,13 @@ def _encode_categoricals_for_selector(
 
 def _default_top_m(top_m: Optional[int], k: int) -> int:
     return max(max(5 * k, 250) if top_m is None else int(top_m), int(k))
+
+
+def _gaussian_screen(ctx: "FilterContext", method: str, k: int) -> tuple[int, CorrPrune]:
+    top_m, corr_prune = _kw(ctx, "top_m"), _kw(ctx, "corr_prune", "auto")
+    if method != "cefsplus":
+        return _default_top_m(top_m, k), corr_prune
+    return resolve_cefsplus_screen(top_m, corr_prune, k, ctx.feature_blocks)
 
 
 def _prepare_xy_classic(ctx: "FilterContext") -> ClassicPrepared:

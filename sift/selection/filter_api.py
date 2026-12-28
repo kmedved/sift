@@ -1323,9 +1323,9 @@ def select_cefsplus(
     selected set rather than penalizing pairwise redundancy, and unlike JMI it
     accounts for the joint covariance rather than pairs.  It is regression-only
     -- ``y`` is always read as numeric.  With defaults it selects up to 75
-    features, screens to ``max(5 * k, 250)`` candidates, applies no
-    correlation pruning, subsamples 50,000 rows with seed 0, logs progress,
-    and returns a plain ``list[str]``.
+    features, considers up to 2,000 candidate columns (see ``top_m``),
+    subsamples 50,000 rows with seed 0, logs progress, and returns a plain
+    ``list[str]``.
 
     Parameters
     ----------
@@ -1416,19 +1416,30 @@ def select_cefsplus(
         This Gaussian route needs finite ``X`` and ``y`` under ``within``.
         Sklearn ``transform`` still returns the selected raw columns.
     top_m : int or None, default None
-        Candidate screen applied before the greedy loop: only the features
-        with the largest absolute copula correlation with ``y`` compete.
-        ``None`` means ``max(5 * k, 250)`` (``max_k`` in place of ``k`` for
-        auto-k); the effective value is never below ``k``.
+        Candidate screen applied before the greedy loop.  ``None`` is
+        automatic: up to 2,000 candidate columns, all of them compete.  Above
+        that, 2,000 do, taken in order of absolute copula correlation with
+        ``y``: first the distinct columns, skipping any whose absolute
+        correlation with an already kept or ``include`` column is at least
+        0.98, then the best-ranked skipped ones if slots remain.  An integer
+        keeps just the ``top_m`` features most correlated with ``y``;
+        ``max(5 * k, 250)`` (``max_k`` in place of ``k`` for auto-k) was the
+        default through 2.2.  Either way the screen is never narrower than
+        ``k``, and ``include`` columns do not use it up.  Automatic screening
+        keeps ``feature_blocks`` whole, so it can pass 2,000 columns to finish
+        a block or reach ``k`` blocks.
     corr_prune : float or None, default None
-        Redundancy prefilter on the screened panel.  ``None`` means no
-        pruning, which keeps suppressor pairs eligible.  A float in
+        Redundancy prefilter on the screened panel.  ``None`` drops nothing
+        for redundancy, which keeps suppressor pairs eligible.  A float in
         ``(0, 1]`` such as ``0.95`` greedily drops any candidate whose
         absolute correlation with a better-scoring survivor reaches the
         threshold -- useful when duplicate suppression matters more than
         recovering suppressors.  Pruned slots are refilled from the next
         most relevant features, so the panel still holds ``top_m``
-        mutually distinct candidates unless the pool runs out first.
+        mutually distinct candidates (2,000 when ``top_m`` is ``None``)
+        unless the pool runs out first.  With multi-column
+        ``feature_blocks``, whole blocks are pruned without a refill, from
+        the ``max(5 * k, 250)`` most relevant when ``top_m`` is ``None``.
     cat_features : list of str or None, default None
         Categorical columns to encode.  ``None`` with a DataFrame ``X`` means
         every object, category, and string column.
@@ -1587,8 +1598,8 @@ def select_cefsplus(
     cannot thrash the caller's thread pool.  Because everything before the
     greedy loop is target-independent, passing a prebuilt
     ``sift.FeatureCache`` makes repeated selection across targets cheap;
-    ``sift.select_cached`` is the direct form of that loop.  ``k`` is an
-    upper bound throughout.
+    ``sift.select_cached`` is the direct form of that loop and screens the
+    same way.  ``k`` is an upper bound throughout.
 
     Examples
     --------
@@ -1673,7 +1684,8 @@ def select_cefsplus_binary(
     top_m : int or None, default None
         Candidate screen applied before the greedy loop.  Unlike the other
         filters, ``None`` here means *every* finite candidate, so set it
-        explicitly for wide binary screens.
+        explicitly for wide binary screens.  With ``loss="brier"``, ``None``
+        is the automatic ``sift.select_cefsplus`` screen.
     corr_prune : float or None, default None
         Absolute weighted feature-correlation pruning threshold in ``(0, 1]``.
         ``None`` means no pruning, which keeps possible suppressor pairs.

@@ -571,7 +571,7 @@ selected = select_cefsplus(
     X,
     y,
     k=8,                      # the library default is 75
-    top_m=None,               # resolves to max(5*k, 250)
+    top_m=None,               # automatic: up to 2,000 candidate columns
     corr_prune=None,
     sample_weight=None,
     subsample=50_000,
@@ -590,7 +590,14 @@ Important options:
   possible suppressor pairs. A value such as `0.95` drops features highly
   correlated with better marginally scoring candidates and can be useful when
   duplicate suppression is more important than suppressor recovery.
-- `top_m`: number of relevance-prefiltered candidates to keep before CEFS+.
+- `top_m`: number of relevance-prefiltered candidates to keep before CEFS+. The
+  default `None` is automatic. Up to 2,000 candidate columns, all of them
+  compete. Above that, SIFT keeps 2,000: distinct columns first in relevance
+  order (skipping any with absolute correlation of at least 0.98 to a kept
+  one), then the best-ranked near-copies if slots remain. Pass
+  `top_m=max(5*k, 250)` (`max_k` in place of `k` for auto-k) for the default
+  used through 2.2. With a float `corr_prune` and no `top_m`, the panel holds up
+  to 2,000 mutually distinct candidates.
 - `cache`: pass a `FeatureCache` to reuse the expensive transform.
 
 ### `select_fdr`
@@ -1509,6 +1516,10 @@ for every method so possible suppressor pairs remain eligible and selectors can
 return `k` features when enough candidates survive `top_m` and validity
 filtering. Pass a float such as `corr_prune=0.95` to opt into duplicate-oriented
 pruning for any cached method.
+
+With `top_m` unset, `method="cefsplus"` uses the same automatic screen as
+`select_cefsplus`: up to 2,000 candidate columns, distinct ones first. The JMI,
+JMIM and mRMR methods keep the `max(5*k, 250)` most relevant.
 
 `select_cached(..., return_objective=True)` returns `(features, objective_path)`.
 `select_cached(..., return_result=True)` instead returns a complete
@@ -2998,7 +3009,11 @@ CatBoost:
 ## Performance Notes
 
 - Use `top_m` for wide datasets. Most classic/Gaussian filter selectors default
-  `top_m` to `max(5*k, 250)`. `select_cefsplus_binary` leaves `top_m=None` as
+  `top_m` to `max(5*k, 250)`. `select_cefsplus` and
+  `select_cached(method="cefsplus")` consider up to 2,000 candidate columns
+  instead; auto-k methods that rebuild the panel for each fold,
+  bootstrap or permutation repeat that work, so a smaller `top_m` speeds them
+  up most. `select_cefsplus_binary` leaves `top_m=None` as
   "all finite candidates"; for `k="auto"` it builds the binary path to
   `AutoKConfig.max_k`. Set `top_m` explicitly for wide binary screens.
 - Use `sample_rows` / `smart_sample` to keep the informative 20% of a large
