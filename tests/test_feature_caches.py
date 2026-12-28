@@ -110,6 +110,25 @@ def _regression_frame(n=80, p=5, seed=0):
     return (X, y1, y2)
 
 
+def test_classic_mrmr_imputation_ignores_zero_weight_rows():
+    rng = np.random.default_rng(91)
+    y = rng.normal(size=500)
+    X = np.column_stack([y + 0.15 * rng.normal(size=500), y + rng.normal(size=500)])
+    X[::4, 0] = np.nan
+    weights = np.ones(500)
+    weights[-20:] = 0
+    opts = dict(k=1, task="regression", estimator="classic")
+    expected = select_mrmr(X[:-20], y[:-20], **opts)
+    assert expected == ["x0"]
+    reference = build_classic_cache(X[:-20])
+    for value in (0.0, 100.0):
+        X[-20:, 0] = value
+        cache = build_classic_cache(X, sample_weight=weights)
+        np.testing.assert_array_equal(cache.X, reference.X)
+        assert select_mrmr(X, y, sample_weight=weights, **opts) == expected
+        assert select_mrmr(X, y, cache=cache, **opts) == expected
+
+
 def test_classic_cache_preserves_binned_mi_w_and_unweighted_eval():
     rng = np.random.default_rng(4)
     n = 40

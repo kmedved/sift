@@ -522,12 +522,14 @@ def _collapse_fitted_estimators(snapshots: List[dict[str, Any]]) -> dict[str, An
     return {"status": "varies", "by_fit": list(snapshots)}
 
 
-def _impute_train_val(Xtr: np.ndarray, Xva: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _impute_train_val(
+    Xtr: np.ndarray, Xva: np.ndarray, w_train: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Mean-impute train/val arrays with train fold means.
 
-    NaN and +-inf cells are both missing: each is filled with the mean of the
-    column's finite training values, and a column with no finite training
-    value is filled with ``0.0``.  Computed without ``np.nanmean`` so an
+    NaN and +-inf cells are filled with the mean of finite values in
+    positive-weight training rows, or ``0.0`` if there are none in the
+    column. Computed without ``np.nanmean`` so an
     infinite training cell cannot poison the fill value and the all-missing
     case stays silent.  A column whose finite values sum past the float range
     (magnitudes near ``1e308``) is averaged again after dividing by its
@@ -535,6 +537,7 @@ def _impute_train_val(Xtr: np.ndarray, Xva: np.ndarray) -> tuple[np.ndarray, np.
     no overflow warning escapes.
     """
     finite = np.isfinite(Xtr)
+    finite &= (w_train > 0.0)[:, None]
     counts = finite.sum(axis=0)
     values = np.where(finite, Xtr, 0.0)
     with np.errstate(over="ignore", invalid="ignore"):
@@ -732,11 +735,10 @@ def evaluate_feature_path(
     Parameters
     ----------
     X : DataFrame or ndarray
-        Feature matrix. Missing values are mean-imputed per training fold --
-        NaN and ``+-inf`` cells alike are filled with the mean of the
-        column's finite training values, in both the training and the
-        validation rows of the same fold, and a training column with no
-        finite value is filled with ``0.0`` -- before the estimator is
+        Feature matrix. Each fold uses the unweighted column means of
+        finite values in positive-weight training rows, or ``0.0`` for
+        columns with no such values. These means replace NaN and ``+-inf``
+        in both training and validation rows before the estimator is
         fitted. The imputation is silent and unconditional;
         pass an already-imputed matrix when a different policy is wanted.
         An imputer inside an ``estimator`` pipeline sees these filled values,
@@ -890,7 +892,7 @@ def evaluate_feature_path(
         y_train = y_arr[train_idx]
         y_val = y_arr[val_idx]
 
-        X_train_full, X_val_full = _impute_train_val(X_train_full, X_val_full)
+        X_train_full, X_val_full = _impute_train_val(X_train_full, X_val_full, w_train)
 
         for k in k_values:
             est = _to_estimator(estimator=estimator, estimator_factory=estimator_factory)

@@ -884,6 +884,25 @@ def test_infinite_cells_are_imputed_like_missing_ones_with_the_training_mean():
     assert expected_val[0, 3] == pytest.approx(4.0)
 
 
+def test_feature_path_imputation_ignores_zero_weight_training_rows():
+    rng = np.random.default_rng(22)
+    y = rng.normal(size=600)
+    X = np.column_stack([y + 0.1 * rng.normal(size=600), y + rng.normal(size=600)])
+    X[:350:4, 0] = np.nan
+    weights = np.ones(600)
+    weights[350:400] = 0
+    train, val = np.arange(400), np.arange(400, 600)
+    expected = evaluate_feature_path(X, y, [0, 1], [1, 2], splitter=(train[:350], val))
+    assert expected.best_k == 1
+    for value in (0.0, 100.0):
+        X[350:400, 0] = value
+        result = evaluate_feature_path(
+            X, y, [0, 1], [1, 2], splitter=(train, val), sample_weight=weights
+        )
+        assert result.best_k == expected.best_k
+        assert result.scores == pytest.approx(expected.scores, abs=1e-10, rel=0)
+
+
 def test_training_means_near_the_float_limit_are_imputed_without_overflow():
     from fractions import Fraction
 
