@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, Literal
 
 import numpy as np
+import pandas as pd
 
 PermutationMethod = Literal["auto", "global", "within_group", "block", "circular_shift"]
 PermutationAxis = Literal["columns", "rows"]
@@ -57,7 +58,8 @@ def build_group_info(
     """
     Build mapping from group value to row indices.
 
-    If time is provided, indices are sorted by time within each group.
+    If time is provided, indices are sorted by time within each group. Missing
+    labels (None, NaN, NA) form one final group.
 
     Returns
     -------
@@ -85,7 +87,14 @@ def build_group_info(
         order = np.argsort(time_arr, kind="mergesort")
         return {0: order}
 
-    uniq, inv = np.unique(groups_arr, return_inverse=True)
+    if groups_arr.dtype.kind == "O":
+        # np.unique cannot order None or mixed labels, and splits object NaNs.
+        # Match its numeric result: sorted labels, then one missing group.
+        inv, uniq = pd.factorize(groups_arr, sort=True)
+        inv[inv == -1] = len(uniq)
+        uniq = [*uniq, None]
+    else:
+        uniq, inv = np.unique(groups_arr, return_inverse=True)
 
     if time_arr is None:
         order = np.argsort(inv, kind="mergesort")
@@ -148,6 +157,26 @@ def _grouped_circular_shift(
         return x[order[sources]]
 
     return shift
+
+
+def _grouped_shuffle(
+    group_info: dict[Any, np.ndarray],
+) -> Callable[[np.ndarray, np.random.Generator], np.ndarray]:
+    """Prepare a reusable within-group shuffle with ``permute_array``'s draws."""
+    order = np.concatenate(list(group_info.values()))
+    ends = np.cumsum([len(idx) for idx in group_info.values()]).tolist()
+    # Singletons are fixed and consume no draw.
+    bounds = [(s, e) for s, e in zip([0, *ends], ends) if e - s > 1]
+
+    def shuffle(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        packed = x[order]
+        for start, end in bounds:
+            rng.shuffle(packed[start:end])
+        out = np.empty_like(x)
+        out[order] = packed
+        return out
+
+    return shuffle
 
 
 def permute_array(

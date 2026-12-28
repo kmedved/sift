@@ -14,11 +14,13 @@ from typing import Any, Callable, Literal
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed, effective_n_jobs
+from sklearn.linear_model import Ridge
 
 from sift._metadata import resolve_row_metadata
 from sift._permute import (
     PermutationMethod,
     _grouped_circular_shift,
+    _grouped_shuffle,
     build_group_info,
     permute_array,
     resolve_permutation_method,
@@ -537,6 +539,8 @@ def permutation_importance(
     )
     if permute_method == "circular_shift" and group_info is not None and len(group_info) > 1:
         permute = _grouped_circular_shift(group_info)
+    elif permute_method == "within_group" and group_info is not None:
+        permute = _grouped_shuffle(group_info)
     else:
 
         def permute(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -599,33 +603,40 @@ def permutation_importance(
         else {}
     )
 
-    if isinstance(X, pd.DataFrame):
-        return _permutation_importance_dataframe(
-            model,
-            X,
-            y,
-            w,
-            scoring,
-            n_repeats,
-            permute,
-            seeds,
-            baseline=_score(
-                model,
-                X,
-                y,
-                w,
-                scoring,
-                sample_weight_supplied=sample_weight_supplied,
-            ),
-            higher_is_better=score_higher_is_better,
-            sample_weight_supplied=sample_weight_supplied,
-            n_jobs=n_jobs,
-            parallel_backend=parallel_backend,
-            return_result=return_result,
-            selector_metadata=selector_metadata,
-        )
+    # Scoring the original data also runs the model's own input validation.
+    baseline = _score(
+        model,
+        X if X_arr is None else X_arr,
+        y,
+        w,
+        scoring,
+        sample_weight_supplied=sample_weight_supplied,
+    )
+    options = dict(
+        baseline=baseline,
+        higher_is_better=score_higher_is_better,
+        sample_weight_supplied=sample_weight_supplied,
+        n_jobs=n_jobs,
+        parallel_backend=parallel_backend,
+        return_result=return_result,
+        selector_metadata=selector_metadata,
+    )
+    features = list(range(n_features)) if X_arr is not None else list(X.columns)
+    order: Literal["C", "F"] = "C"
+    if _has_plain_linear_predict(model) and scoring in _PREDICT_ONLY_SCORERS:
+        values = X_arr
+        if values is None and all(isinstance(dtype, np.dtype) for dtype in X.dtypes):
+            values = X.to_numpy()
+            # The layout pandas hands to predict, which fixes BLAS rounding.
+            order = "F"
+        if values is not None and values.dtype.kind in "fiu":
+            X_arr = values
+            model = _LinearPredictor(model)
 
-    assert X_arr is not None
+    if X_arr is None:
+        return _permutation_importance_dataframe(
+            model, X, y, w, scoring, n_repeats, permute, seeds, **options
+        )
     return _permutation_importance_array(
         model,
         X_arr,
@@ -635,21 +646,32 @@ def permutation_importance(
         n_repeats,
         permute,
         seeds,
-        baseline=_score(
-            model,
-            X_arr,
-            y,
-            w,
-            scoring,
-            sample_weight_supplied=sample_weight_supplied,
-        ),
-        higher_is_better=score_higher_is_better,
-        sample_weight_supplied=sample_weight_supplied,
-        n_jobs=n_jobs,
-        parallel_backend=parallel_backend,
-        return_result=return_result,
-        selector_metadata=selector_metadata,
+        features=features,
+        order=order,
+        **options,
     )
+
+
+_PREDICT_ONLY_SCORERS = ("neg_mse", "neg_rmse", "neg_mae", "r2")
+
+
+def _has_plain_linear_predict(model: Any) -> bool:
+    """Whether predict is sklearn's stock ``X @ coef_ + intercept_`` (Ridge, OLS)."""
+    return all(
+        getattr(getattr(model, name, None), "__func__", None) is getattr(Ridge, name)
+        for name in ("predict", "_decision_function")
+    )
+
+
+class _LinearPredictor:
+    """sklearn's linear prediction without revalidating X on every call."""
+
+    def __init__(self, model: Any) -> None:
+        self.coef = model.coef_.T
+        self.intercept = model.intercept_
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return X @ self.coef + self.intercept
 
 
 def _permutation_importance_dataframe(
@@ -688,20 +710,18 @@ def _permutation_importance_dataframe(
                 permuted = orig_col.iloc[source_positions].copy()
                 permuted.index = X_work.index
                 X_work.iloc[:, feat_idx] = permuted
-                try:
-                    score = _score(
-                        model,
-                        X_work,
-                        y,
-                        w,
-                        scoring,
-                        sample_weight_supplied=sample_weight_supplied,
-                    )
-                finally:
-                    X_work.iloc[:, feat_idx] = orig_col
+                score = _score(
+                    model,
+                    X_work,
+                    y,
+                    w,
+                    scoring,
+                    sample_weight_supplied=sample_weight_supplied,
+                )
                 drops.append(
                     baseline - score if higher_is_better else score - baseline
                 )
+            X_work.iloc[:, feat_idx] = orig_col
 
             summary = (feat_idx, float(np.mean(drops)), float(np.std(drops)))
             if return_result:
@@ -739,6 +759,8 @@ def _permutation_importance_array(
     permute: Callable[[np.ndarray, np.random.Generator], np.ndarray],
     seeds: np.ndarray,
     *,
+    features: list[Any],
+    order: Literal["C", "F"],
     baseline: float,
     higher_is_better: bool,
     sample_weight_supplied: bool,
@@ -747,11 +769,10 @@ def _permutation_importance_array(
     return_result: bool,
     selector_metadata: dict[str, Any],
 ) -> pd.DataFrame | ImportanceResult:
-    features = list(range(X_arr.shape[1]))
     chunks = _feature_chunks(len(features), n_jobs)
 
     def compute_chunk(feature_indices: np.ndarray) -> list[tuple]:
-        X_work = X_arr.copy()
+        X_work = X_arr.copy(order)
         chunk_results = []
 
         for feat_idx in feature_indices:
@@ -762,20 +783,18 @@ def _permutation_importance_array(
                 seed = int(seeds[feat_idx, rep])
                 permuted = permute(orig_col, np.random.default_rng(seed))
                 X_work[:, feat_idx] = permuted
-                try:
-                    score = _score(
-                        model,
-                        X_work,
-                        y,
-                        w,
-                        scoring,
-                        sample_weight_supplied=sample_weight_supplied,
-                    )
-                finally:
-                    X_work[:, feat_idx] = orig_col
+                score = _score(
+                    model,
+                    X_work,
+                    y,
+                    w,
+                    scoring,
+                    sample_weight_supplied=sample_weight_supplied,
+                )
                 drops.append(
                     baseline - score if higher_is_better else score - baseline
                 )
+            X_work[:, feat_idx] = orig_col
 
             summary = (feat_idx, float(np.mean(drops)), float(np.std(drops)))
             if return_result:
