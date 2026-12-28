@@ -347,6 +347,18 @@ def _build_catboost_splits(
     return list(splitter.split(X_work, y))
 
 
+def _complete_catboost_scores(
+    all_scores: Dict[int, List[float]],
+    n_splits: int,
+) -> Dict[int, List[float]]:
+    """Keep only counts with a finite score on every planned split."""
+    return {
+        kk: values
+        for kk, values in all_scores.items()
+        if len(values) == n_splits and np.isfinite(values).all()
+    }
+
+
 def _run_catboost_split_evaluation(
     *,
     X_work: pd.DataFrame,
@@ -375,6 +387,7 @@ def _run_catboost_split_evaluation(
     all_scores: Dict[int, List[float]] = defaultdict(list)
     all_features_by_k: Dict[int, List[List[str]]] = defaultdict(list)
     prefilter_features_first = None
+    planned_counts: List[set[int]] = []
     model_params = dict(model_params)
     user_controls_overfitting = any(
         key in model_params for key in ("od_type", "od_wait", "od_pval")
@@ -421,6 +434,7 @@ def _run_catboost_split_evaluation(
         fold_cat = [f for f in cat_features_final if f in features]
         fold_text = [f for f in text_feat if f in features]
         fold_counts = sorted({min(kk, len(features)) for kk in counts}, reverse=True)
+        planned_counts.append(set(fold_counts))
 
         if algorithm == 'forward':
             scores, selected_feats = _forward_select_single_split(
@@ -484,9 +498,9 @@ def _run_catboost_split_evaluation(
             )
 
         for kk, score in scores.items():
-            all_scores[kk].append(score)
-        for kk, feat_list in feats.items():
-            all_features_by_k[kk].append(feat_list)
+            if kk in feats:
+                all_scores[kk].append(score)
+                all_features_by_k[kk].append(feats[kk])
 
         if verbose:
             if scores:
@@ -520,7 +534,20 @@ def _run_catboost_split_evaluation(
                 best_score=callback_best_score,
             )
 
-    return all_scores, all_features_by_k, prefilter_features_first
+    complete_scores = _complete_catboost_scores(all_scores, len(splits))
+    # An automatic search needs a complete count that every fold planned to
+    # score. Requests above the prefiltered pool clip to its size, which counts
+    # when all folds agree on it. Greedy's internal prefixes alone do not. A
+    # fixed k still allows the documented fallback to a smaller count.
+    if not complete_scores or (
+        k_req is None
+        and complete_scores.keys().isdisjoint(set.intersection(*planned_counts))
+    ):
+        raise ValueError(
+            "No requested feature count has a finite score on every validation fold."
+        )
+    complete_features = {kk: all_features_by_k[kk] for kk in complete_scores}
+    return complete_scores, complete_features, prefilter_features_first
 
 
 def _validate_selection_params(
@@ -539,7 +566,7 @@ def _choose_catboost_target_k(
     selection_patience: int,
     verbose: bool,
 ) -> tuple[int, int, float, Dict[int, float], Dict[int, float]]:
-    """Pick the feature count from the per-k validation scores.
+    """Pick the feature count from the complete per-k validation scores.
 
     ``best_k``/``best_score`` are the global arg-best over every evaluated
     count (ties go to the smaller count). When ``k`` was not requested, the
@@ -554,17 +581,8 @@ def _choose_catboost_target_k(
         tolerance,
         selection_patience,
     )
-    scores_mean = {}
-    scores_std = {}
-    for kk, values in all_scores.items():
-        arr = np.asarray(values, dtype=np.float64)
-        finite = arr[np.isfinite(arr)]
-        if finite.size == 0:
-            continue
-        scores_mean[kk] = float(np.mean(finite))
-        scores_std[kk] = float(np.std(finite))
-    if not scores_mean:
-        raise RuntimeError("No valid scores computed. Check your data and parameters.")
+    scores_mean = {kk: float(np.mean(values)) for kk, values in all_scores.items()}
+    scores_std = {kk: float(np.std(values)) for kk, values in all_scores.items()}
 
     # Global arg-best over all evaluated counts; exact ties prefer fewer features.
     best_k, best_score = best_score_from_dict(scores_mean, resolved_hib)
@@ -1071,8 +1089,8 @@ def catboost_select(
     k : int or None, default=None
         Requested feature count. When given, only that count is evaluated and
         the largest evaluated count at or below it is returned. ``None``
-        searches the whole ``feature_counts`` curve and applies the parsimony
-        rule: starting from the global arg-best count (exact ties prefer the
+        compares counts with finite scores on every fold and applies the
+        parsimony rule: starting from the global arg-best count (exact ties prefer the
         smaller one), walk towards smaller counts and keep the smallest whose
         mean score stays within ``tolerance`` of ``|best_score|``, giving up
         after ``selection_patience`` consecutive counts outside that band.
@@ -1216,13 +1234,13 @@ def catboost_select(
         is missing, ambiguous or used with a non-DataFrame ``X``; when a
         feature column is datetime or timedelta; when ``cv`` is combined with
         ``use_stability=True``; when ``time`` holds missing or unorderable
-        values; or when ``algorithm="forward_greedy"`` exceeds its size limits.
+        values; when ``algorithm="forward_greedy"`` exceeds its size limits; or
+        when no candidate count has a finite score on every validation fold.
     TypeError
         If a custom ``cv.split`` cannot be inspected, or does not accept
         ``groups`` while ``groups`` is supplied.
     RuntimeError
-        If no split produced a finite score, or no feature list was recorded
-        for the selected count.
+        If no feature list was recorded for the selected count.
 
     Warns
     -----
