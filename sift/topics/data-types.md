@@ -19,8 +19,10 @@ print(select_cefsplus(X, y, k=2, cat_encoding="target_cv"))  # league and x0
 
 ## Pick an encoding
 
-`cat_encoding=` is an argument of all filters, their classes, Boruta and `KnockoffSelector`. Text and category columns are found by
-themselves; `cat_features=[...]` adds others, such as integer codes.
+`cat_encoding=` is an argument of all filters, their classes, Boruta and `KnockoffSelector`. The text and category columns of a DataFrame
+are found by themselves. `cat_features=[...]` replaces that list: to add integer codes, name the text columns too. Its entries are column
+labels, not positions. They match exactly, in `select_cefsplus_binary` as elsewhere: strings for string labels, integers for integer
+labels. Most calls skip a label that `X` lacks without a warning.
 
 | `cat_encoding` | A category becomes | Sees `y` | Unknown level | Use it when |
 | --- | --- | --- | --- | --- |

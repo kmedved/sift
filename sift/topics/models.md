@@ -6,11 +6,13 @@ a model's importance and held-out error, `permutation_importance` explains a mod
 ```python
 import numpy as np
 import pandas as pd
+from sklearn import config_context
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OrdinalEncoder, StandardScaler
 from sift import CEFSPlusSelector, KnockoffSelector, ModelSelector, MRMRSelector, compare, permutation_importance
 
 rng, n = np.random.default_rng(0), 500
@@ -43,12 +45,22 @@ is none. `compare` builds a new selector in every training fold, fits the model 
   `table.scores`. The best of many recipes flatters itself; confirm it on rows that no recipe has seen.
 - `table.overlap` is the mean Jaccard overlap between recipes. Different sets with equal scores are normal among correlated columns.
 - Nothing is imputed or encoded for you. Put that into the pipeline or the selector.
+- **A pipeline with a `ColumnTransformer` raises when you pass `sample_weight=`**, unless scikit-learn's metadata routing is on and the steps
+  that take weights ask for them, as below. Its output columns must also keep the names they have in `X`, so no dummies. The `cat_encoding=`
+  of the selector avoids all of this.
 - `mode="in_sample_path"` shows prefixes of a path chosen on all rows. It is labelled in-sample, and is a picture, not evidence.
 
 ```python
 folds = table.scores.pivot(index="split_id", columns="selector", values="score")
 gain = folds["mrmr_rf"] - folds["cefs"]
 print(gain.mean(), gain.std(ddof=1) / len(gain) ** 0.5)
+
+def coded():
+    codes = ColumnTransformer([("codes", OrdinalEncoder(), ["role"])], remainder="passthrough", verbose_feature_names_out=False)
+    return make_pipeline(codes, CEFSPlusSelector(k=3).set_fit_request(sample_weight=True))
+
+with config_context(enable_metadata_routing=True):  # build the recipe in here as well
+    weighted = compare({"coded": coded}, X.assign(role=np.tile(["g", "f"], n // 2)), y, sample_weight=np.linspace(0.5, 1.5, n))
 ```
 
 ## ModelSelector: importance from any scikit-learn model

@@ -10,6 +10,9 @@ Neither controls a false discovery rate (`knockoffs`) nor looks for the best pre
 ```python
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import Ridge
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sift import BorutaSelector, CEFSPlusSelector, Stabilized, StabilitySelector, select_boruta, stability_classif, stability_regression
 
 rng, n = np.random.default_rng(0), 400
@@ -75,10 +78,18 @@ print(dict(zip(X.columns, wrapped.selection_frequencies_.round(2))))
 - **A fixed `k` fills its places in every draw.** With three real columns and `k=4` the fourth place wanders over the noise; that is what
   the frequencies show. A slot with a frequency of 0.3 is not a feature.
 - `resample="half"` (default), `"bootstrap"`, `"groups"` (needs `groups`), `"blocks"` (needs `groups` and `time`).
-- It works with scikit-learn's selectors, `ModelSelector` and pipelines. Weights, groups and time are passed only if the wrapped selector
-  uses them, otherwise refused.
+- It wraps a selector that has `get_support()` or `selected_indices_` once fitted: those of SIFT, `ModelSelector` included, and of
+  scikit-learn. Weights, groups and time are passed only if the wrapped selector uses them, otherwise refused.
 - Around a `KnockoffSelector` use `aggregation="evalues"`, which averages e-values over draws of knockoffs on all rows and keeps the claim
   of `q`. A vote does not. It is the same as `select_fdr(aggregation="evalues")`.
+- **It does not wrap a scikit-learn `Pipeline`**, which has neither, not even one that ends in a selector: that raises a `TypeError`. Put
+  `Stabilized` into the pipeline instead. The steps before it are then fitted once, not per draw:
+
+```python
+scale = StandardScaler().set_output(transform="pandas")  # keeps the column names
+model = make_pipeline(scale, Stabilized(CEFSPlusSelector(k=4)), Ridge()).fit(X, y)
+print(model[1].selected_features_)
+```
 
 ## Boruta
 

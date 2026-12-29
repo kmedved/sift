@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import warnings
 import zipfile
@@ -382,8 +383,8 @@ def test_wheel_and_sdist_carry_the_texts(tmp_path):
     with zipfile.ZipFile(next(built.glob("*.whl"))) as wheel:
         assert {name for name in wheel.namelist() if name.endswith(".md")} == texts
         wheel.extractall(site)
-    shutil.unpack_archive(next(built.glob("*.tar.gz")), tmp_path / "sdist")
-    assert all((next((tmp_path / "sdist").iterdir()) / name).is_file() for name in texts)
+    with tarfile.open(next(built.glob("*.tar.gz"))) as sdist:
+        assert texts <= {member.name.partition("/")[2] for member in sdist if member.isfile()}
 
     output = python("-m", "sift", path=site, cwd=empty)
     assert output == f"sift {sift.__version__} @ unknown (wheel)\n\n{TEXTS['map'].rstrip()}\n"

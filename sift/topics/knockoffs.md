@@ -25,7 +25,8 @@ print(result.selector_metadata["fdr_control"], result.selector_metadata["min_fea
 | Call | `fdr_control` |
 | --- | --- |
 | one draw with any `statistic`, weights included | `"approximate_plugin"` |
-| `aggregation="evalues"` with `"relevance"` or `"ridge"` | `"approximate_plugin"` |
+| `aggregation="evalues"` with `"relevance"` | `"approximate_plugin"` |
+| `aggregation="evalues"` with `"ridge"` | `"approximate_plugin"` if `screen_pairs` covers every eligible column, else `"none"` |
 | `n_draws > 1` with a vote (`eta`) | `"none"` |
 | `aggregation="evalues"` with `"lsm"` or `"cefsplus"` | `"none"` |
 | `feature_groups`, `feature_blocks` | `"none"` for columns; read it as discovery of groups |
@@ -96,9 +97,10 @@ merged = select_fdr(X, y, q=0.1, n_draws=11, aggregation="evalues")      # avera
 print(voted.selection_frequency.head(), merged.selected_features)
 ```
 
-Prefer `aggregation="evalues"` with `relevance` or `ridge` when the claim matters. It needs `n_draws > 1` and `offset=1`, and it is
-conservative: it can return nothing where single draws return something. Reports of `n_draws=1` must name the seed. Row order matters
-as well; keep it fixed.
+Prefer `aggregation="evalues"` with `relevance` or `ridge` when the claim matters. With `ridge` and more than 2,000 eligible columns, raise
+`screen_pairs` or set it to `None`: a screen that depends on the draw voids the claim. E-values need `n_draws > 1` and `offset=1`, and they
+are conservative: they can return nothing where single draws return something. Reports of `n_draws=1` must name the seed. Row order
+matters as well; keep it fixed.
 
 ## Restrict and condition
 
@@ -118,7 +120,11 @@ print(beside.selected_features[:2], beside.selector_metadata["fdr_control"])
   per entity, or ask for selection frequencies over whole entities instead (`stability`).
 - `select_fdr` takes no strings. `KnockoffSelector` has `cat_encoding=`, but refuses `target_cv`, and other target encodings void the claim.
   `ordinal` and `frequency` ignore the target; the Gaussian model of such columns is rough.
-- `screen_pairs=2000` tests only that many column pairs on wide tables; `n_tested_per_draw` in the metadata says how many.
+- `screen_pairs=2000` caps the column pairs that `ridge`, `lsm` and `cefsplus` test on wide tables. The default `relevance` ignores it and
+  tests every eligible column. `n_tested_per_draw` in the metadata says how many.
+- `draw_method="direct"` of `select_fdr` is direct-moment sampling (direct_moment): it draws the correlations of the twins with `y` from
+  one normal number per column, not one per row and column. The distribution is the same and long tables are faster, but a given seed
+  can select other columns than with `"sample_space"`, the default.
 - 2,000 rows by 100 columns take 12 ms, 20,000 by 100 take 0.13 s, 2,000 by 500 take 0.10 s. Five times the columns
   took eight times as long.
 - For many targets build one cache. The seed then drives new draws, while rows and weights are fixed by the cache:
