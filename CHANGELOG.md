@@ -1,0 +1,40 @@
+# Changelog
+
+What changes in behavior between versions. Older history: `git show pre-agent-docs:docs/release-notes.md`
+
+## Unreleased
+
+Selections, defaults and signatures are those of 2.4.0. The documentation is now for agents and inside the package.
+
+- **`python -m sift`** prints the version with its commit and a map of what is here: how existing pieces compose, which one does which task,
+  what every selector can take, and the traps. `python -m sift TOPIC` prints one of ten cards with the signatures of the installed build,
+  `--api NAME` a name with its docstring, `--search TEXT` whatever has these words. It needs no checkout and answers in under 0.2 s.
+- The manual, the guides, the generated reference, the MkDocs site with the `docs` extra, the old specifications and `refactor/` are gone.
+  What they knew is in `sift/DISCOVER.md`, `sift/topics/` and docstrings. The old pages: `git show pre-agent-docs:DOCS.MD`.
+- `import sift` loads names on first use: about 0.02 s, and NumPy, Numba and scikit-learn only when needed. `dir(sift)` lists every public
+  name.
+- `AGENTS.md` has the rules for changing the package and replaces `CONTRIBUTING.md`.
+- `.ignore` keeps `benchmarks/results/` out of searches with ripgrep. The records stay in the repository.
+
+## 2.4.0 (2026-12-28)
+
+**Changed default.** Classic `select_mrmr` lets up to 2,000 candidate columns compete when `top_m` is unset, instead of the
+`max(5 * k, 250)` most relevant, so selections can change on wider tables. The same holds for `MRMRSelector`, CatBoost's `"mrmr"`
+prefilter and its `"cefsplus"` prefilter for classification. `top_m=max(5 * k, 250)`, with `max_k` for an
+automatic count, restores the old screen. (#184)
+
+**Fixes that can change results**
+
+- Weighted `select_cefsplus_binary(k="auto")` with `penalized_objective`, `k_posterior` or `changepoint` no longer admits noise: gains are
+  scaled for uneven weights. Unweighted results are unchanged. (#173)
+- Rows with zero weight no longer reach Boruta's imputation, shadows and held-out splits (#180), the smoothing and label order of
+  `loo_logit`, `target_cv` with `class_weight="balanced"` (#182), or the weight scale of binary CEFS+ (#183).
+- `group_cv` splits accept object labels that mix integers and strings; missing labels raise (#181). Permutation importance, Boruta and the
+  permutation null accept labels that mix `None` with others, and all missing labels form one group (#177).
+- `compare()` passes `groups`, `time` and `sample_weight` to the pipeline steps that accept them (#172), and takes pipelines whose earlier
+  step returns an ndarray (#176).
+- CatBoost selectors accept integer `cat_features` and `text_features` (#174).
+- `StabilitySelector` reports mark only the features kept under `max_features`, and it accepts `pd.NA` (#179).
+
+**Compatibility and speed.** scikit-learn 1.10 works (#178). JMI and JMIM with the binned estimator are 2.0 to 3.4 times faster (#175),
+permutation importance of `Ridge` and `LinearRegression` with a named regression scorer 1.5 to 2.4 times (#177).

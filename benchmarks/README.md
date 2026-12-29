@@ -69,7 +69,7 @@ python benchmarks/bench_auto_k.py --designs D1,D2,D5 --seeds 3 \
 ```
 
 `bench_runtime_scaling.py` is intentionally outside `run_benchmarks.py`: it
-produces a descriptive CSV plus provenance sidecar for the user guide, not a
+produces a descriptive CSV plus provenance sidecar for the documentation, not a
 promotion record in the shared JSON schema.
 
 The committed `runtime_scaling_2026-09-03` CSV and sidecar keep that stable
@@ -324,5 +324,4 @@ emits schema-wrapped records with `benchmark_kind="informational"` and
 3. Append the script name to the `SCRIPTS` list in `run_benchmarks.py`.
 4. Document it in this README.
 
-See [docs/development.md](../docs/development.md) for the release-time
-benchmark checklist.
+See [AGENTS.md](../AGENTS.md) for the checks before a release.
