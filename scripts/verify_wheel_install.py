@@ -6,6 +6,8 @@ from dataclasses import fields
 import inspect
 from importlib.metadata import distribution
 from pathlib import Path
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -48,6 +50,13 @@ def main() -> None:
     leaked = sorted({path.parts[0] for path in paths if path.parts} & forbidden)
     if leaked:
         raise SystemExit(f"wheel leaked repository-only top-level packages: {leaked}")
+    if any(path.name == "AGENTS.md" for path in paths):
+        raise SystemExit("wheel contains the contributor notes")
+    discovery = subprocess.run([sys.executable, "-m", "sift"], capture_output=True, text=True, check=True).stdout
+    if not discovery.startswith(f"sift {sift.__version__} @ ") or "## Topics" not in discovery:
+        raise SystemExit("installed `python -m sift` does not print its map")
+    if not any(path.parent.name == "topics" for path in paths):
+        raise SystemExit("wheel is missing the topic cards")
     if len(sift.__all__) != 67 or "ImportanceResult" in sift.__all__:
         raise SystemExit("installed wheel changed the pinned 67-name top-level surface")
     if "ClassicFeatureCache" not in sift.__all__ or "build_classic_cache" not in sift.__all__:

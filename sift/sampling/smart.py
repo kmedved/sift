@@ -36,7 +36,7 @@ mostly noise.  The pilot and the mix were chosen in a benchmark on a
 at 10% and 20% of rows.  Against chronological sampling with the same number
 of rows it was better on the stable targets at 10%, tied at 20%, and was not
 better on the noise-dominated targets; it also costs a pilot fit.  See
-``docs/ADVANCED.md``.
+``python -m sift sampling``.
 """
 
 from __future__ import annotations

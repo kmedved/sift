@@ -12,7 +12,7 @@ survey (binary classification) and California housing (small-n regression):
    full-data selection, recall of the true features (synthetic only), and the
    test score of an HGB model trained on all rows with the selected features.
 
-Rule fixed before running (see docs/ADVANCED.md for the outcome):
+Rule fixed before running (see ``python -m sift sampling`` for the outcome):
   training passes if, at 20% of rows, smart minus uniform (log test loss,
   paired by seed, mean over dataset x learner cells) has a 95% seed-bootstrap
   interval entirely below 0, and no single cell has smart significantly worse

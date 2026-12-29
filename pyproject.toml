@@ -39,11 +39,6 @@ classifiers = [
 categorical = ["category_encoders"]
 catboost = ["catboost"]
 test = ["pytest", "ruff>=0.6"]
-docs = [
-  "mkdocs>=1.6,<2",
-  "mkdocstrings[python]>=1,<2",
-  "pymdown-extensions>=11,<12",
-]
 all = [
   "category_encoders",
   "catboost",
@@ -51,19 +46,19 @@ all = [
 
 [project.urls]
 Homepage = "https://github.com/kmedved/sift"
-Documentation = "https://github.com/kmedved/sift/blob/main/DOCS.MD"
+Documentation = "https://github.com/kmedved/sift/blob/main/sift/DISCOVER.md"
 Issues = "https://github.com/kmedved/sift/issues"
-Changelog = "https://github.com/kmedved/sift/blob/main/docs/release-notes.md"
+Changelog = "https://github.com/kmedved/sift/blob/main/CHANGELOG.md"
 
 [tool.setuptools.dynamic]
 version = { attr = "sift.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["sift*"]
-exclude = ["tests*", "benchmarks*", "docs*", "examples*"]
+exclude = ["tests*", "benchmarks*", "examples*"]
 
 [tool.setuptools.package-data]
-sift = ["py.typed"]
+sift = ["py.typed", "DISCOVER.md", "topics/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

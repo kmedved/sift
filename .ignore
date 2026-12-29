@@ -1,0 +1,3 @@
+# Recorded measurements. They stay in git, but searches skip them, because they are data, not documentation.
+# rg --no-ignore TEXT benchmarks/results
+/benchmarks/results/
