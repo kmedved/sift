@@ -20,7 +20,7 @@ print(result.selector_metadata["fdr_control"], result.selector_metadata["min_fea
 
 ## Read the guarantee literally
 
-`result.selector_metadata["fdr_control"]` says what the call may claim:
+`result.selector_metadata["fdr_control"]` says what the call may claim. With `feature_groups` or `feature_blocks` it is always `"none"`:
 
 | Call | `fdr_control` |
 | --- | --- |
@@ -29,7 +29,7 @@ print(result.selector_metadata["fdr_control"], result.selector_metadata["min_fea
 | `aggregation="evalues"` with `"ridge"` | `"approximate_plugin"` if `screen_pairs` covers every eligible column, else `"none"` |
 | `n_draws > 1` with a vote (`eta`) | `"none"` |
 | `aggregation="evalues"` with `"lsm"` or `"cefsplus"` | `"none"` |
-| `feature_groups`, `feature_blocks` | `"none"` for columns; read it as discovery of groups |
+| `feature_groups`, `feature_blocks`, any number of draws | `"none"`, for the groups as for their columns: quote no `q` |
 | `KnockoffSelector` with a supervised encoding | `"none"`, with a warning |
 
 `"approximate_plugin"` means: valid if the Gaussian copula fitted to this very `X` were the true law of the columns. Exact Model-X
@@ -70,13 +70,17 @@ return; raise `q` **before** looking at names; or decide that another question i
 
 ## Correlated columns
 
-**One pair of near-duplicates silences all columns under the default `s_method="equi"`**, because it gives every twin the same small
-distance. In the data above, with `x1` nearly a copy of `x0`, `equi` found 0 columns, `"mvr"` and `"me"` found 10, dropping the copy 11,
+**One pair of near-duplicates can silence all columns under the default `s_method="equi"`**, because it gives every twin the same small
+distance. How near depends on the rows: a correlation of 0.995 took nearly all power at 800 rows and none at 40,000.
+In the data above, with `x1` nearly a copy of `x0`, `equi` found 0 columns, `"mvr"` and `"me"` found 10, dropping the copy 11,
 and `feature_groups="auto"` all 12. A warning about "very little power" and a tiny `s_mean` in the metadata are the signs.
 
 - Correlated tables: `s_method="mvr"` or `"me"`. Judge them by selections, not by `s_mean`.
 - Near-duplicates: drop them, or test families. `feature_groups="auto"` clusters by correlation (`group_corr_threshold=0.7`); or pass
   one label per column. A chosen group returns all of its members.
+- Families have no FDR claim (`group_fdr_control` is `"none"`). `"auto"` tests one column per cluster, so a cluster beside a true one can win:
+  at `q=0.2` about 30% of its chosen clusters were false on AR(1) columns with correlation 0.9. Labels fixed beforehand stayed below `q`
+  in simulations; that is no proof.
 - `gamma` is how far the covariance was shrunk to make sampling possible. Large values have the same cause.
 
 ```python

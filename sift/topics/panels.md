@@ -31,7 +31,7 @@ y = 2 * talent + 0.8 * X["x1"] - 0.6 * X["x2"] + rng.normal(size=600)
 | Importance of a fitted model on ordered rows | `permutation_importance(..., groups=, time=)` |
 | A training sample that keeps the timelines | `sample_rows(method="chronological")` (`sampling`) |
 
-A fixed-`k` filter refuses `groups` and `time`: they would not change the ranking.
+A fixed-`k` filter refuses `groups` and `time`, which would not change the ranking, unless `within=` needs them.
 
 ## Traits of an entity look better than they are
 
@@ -57,7 +57,11 @@ print(stable.selected_feature_names_)  # ['x1']: the price is a weak true column
 ## Within an entity
 
 `within="groups"` subtracts each player's weighted mean from `X` and `y` before ranking, so traits drop out and only a player's own
-variation counts. `"two_way"` also takes out dates. CEFS+ and regression with mRMR, JMI and JMIM have it. The result still names raw columns.
+variation counts. `"two_way"` also takes out dates. CEFS+ and regression with mRMR, JMI and JMIM have it.
+
+**The result is raw columns, ranked on demeaned ones.** Demean them for the model as well and give it the player's level separately; a slope
+on the raw column can have the wrong sign. The means are over all rows passed, later games included (hindsight), so a pregame model needs
+means from earlier rows only.
 
 ```python
 view = select_cefsplus(X, y, k=2, groups=player, within="groups", return_result=True)

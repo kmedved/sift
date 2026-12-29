@@ -76,7 +76,7 @@ Prefer native handling for a tree model? `catboost_select` (`models`) takes text
 - **Features**: missing and infinite values are replaced by the column mean in filters, knockoffs, stability selection and Boruta.
   Missingness itself is then invisible. If *being missing* tells something, add the indicator: `X.assign(x0_missing=X["x0"].isna())`.
 - `ModelSelector`, `compare` and `permutation_importance` **do not impute**; the model or its pipeline has to.
-- **Target**: missing or infinite values raise. Drop those rows.
+- **Target**: missing or infinite values raise, but not in `permutation_importance`, whose scores they make missing or wrong. Drop those rows.
 - Nullable `Int64`, `Float64` and `boolean` columns work. Duplicate column names are refused.
 - Dates and durations are refused as features. Decide what they mean: age in days, month, days since the last game.
 - Sparse matrices are refused everywhere. Use `X.toarray()` if it fits, or screen blocks of columns.
@@ -89,7 +89,7 @@ Prefer native handling for a tree model? `catboost_select` (`models`) takes text
 | --- | --- |
 | Numbers | everything except `select_cefsplus_binary` |
 | Two classes, any labels | `select_cefsplus_binary`; `task="classification"` elsewhere; as 0/1 numbers also CEFS+ and knockoffs |
-| Three or more classes | mRMR, JMI, JMIM, Boruta, `StabilitySelector`, `ModelSelector`, CatBoost, with `task="classification"` |
+| Three or more classes | mRMR, JMI, JMIM, Boruta, `StabilitySelector`, `ModelSelector`, CatBoost, with `task="classification"`; CEFS+ on dummies (`filters`) |
 | Several numeric targets | `select_cefsplus` jointly; one cache and a loop otherwise (`caches`) |
 | Counts, rates with exposure | the rate as target, exposure as `sample_weight` |
 

@@ -21,27 +21,40 @@ print(select_cefsplus(X, y, k="auto"))  # ['x0', 'x1', 'x2']
 **Most "missing" selectors are compositions of what is here.** Check this table and `--search` first; say which row fails before you specify
 anything new.
 
+**Check the build that will run it.** Run `<the job's python> -m sift` outside any checkout: the first line has the version and commit, and
+several commits can share a version. `No module named sift.__main__` means a build older than this map, not a missing package; its commit, if it came from Git, is
+in `importlib.metadata.distribution("sift-feature-selection").read_text("direct_url.json")`. Commits it lacks:
+`gh api repos/kmedved/sift/compare/<commit>...main --jq .ahead_by` (without `-dirty`; if above 0, try the name you need). If the build lacks what you need, say so and ask for a refresh. Do not
+rebuild the feature, and do not install into a shared runtime.
+
 | It sounds like | It already exists as |
 | --- | --- |
 | Conditional mutual information, partial correlation, forward selection by explained information | `select_cefsplus` |
 | "What adds to the features I have?", control variables | `include=` conditions the path on them |
-| Group lasso; splines, lags or dummies chosen together | `feature_blocks=`, `cat_encoding="onehot"` |
+| Splines, lags or dummies chosen together | `feature_blocks=`, `cat_encoding="onehot"`: whole blocks, picked greedily |
 | One set for several outcomes | 2-D `y` in `select_cefsplus` |
+| CEFS+ for three or more classes | The class dummies but one as 2-D `y` in `select_cefsplus` (`filters`) |
+| Selection for counts, quantiles or survival | `catboost_select(loss_function=, eval_metric=)` (`models`); for counts and quantiles also `ModelSelector` or Boruta with such a model |
 | A relevance score of your own (SHAP, distance correlation, a prior) | `mrmr_select(values, score, k)` (`caches`) |
 | BIC, elbow, permutation gap, changepoint, posterior over the count | `AutoKConfig(k_method=...)` |
 | RFECV, sequential or nested selection with any estimator | `ModelSelector(nested=True)` |
 | Bootstrap votes around any selector | `Stabilized(selector)` |
 | Null importances, shuffled columns as a noise floor | Boruta |
 | Derandomized knockoffs, e-values | `select_fdr(n_draws=11, aggregation="evalues")` |
-| Fixed effects, demeaning per player and date | `within="groups"`, `"two_way"` |
+| Fixed effects, demeaning per player and date | `within="groups"`, `"two_way"`: for the ranking only, the result is raw columns (`panels`) |
 | Walk-forward or purged validation, embargo, label horizons | `PurgedTimeSeriesSplit` in `compare` |
 | Recent rows count more | `sample_weight=` |
 | Substitutes, redundant families, pruning by correlation | `store_proxies=True`, `proxy_clusters`, `corr_prune=` |
 | Leak-free target encoding | `cat_encoding="target_cv"` |
 | Coresets, hard-example sampling, thinning a panel | `sample_rows` |
 
-**Real gaps**: conditional (CEFS+) paths for three or more classes; searching or building interactions; survival, count or quantile
-targets; feature-level FDR inside groups, for panels, or exact Model-X; costs per feature; sparse or out-of-core tables; GPU outside CatBoost.
+**Real gaps**: group lasso; a multinomial likelihood in CEFS+; searching or building interactions; count, quantile or survival losses in the
+filters, `StabilitySelector` and knockoffs; an FDR claim with `feature_groups=` (for the groups or their columns), for panels, or exact
+Model-X; costs per feature; sparse matrices, or tables read in chunks; GPU outside CatBoost.
+
+Elsewhere, not here: fitted lasso, elastic-net and group-lasso models in darkoglm (`GroupLassoCV(penalty_groups=)`); a boosted-tree model,
+crosses between columns, and pregame lags and rolling means per player in darkoboost; time-decayed or filtered stats in decaykit; RAPM in
+rapmkit; team or player ratings from game results in ratingkit.
 
 ## Task to primitive
 
@@ -77,8 +90,10 @@ targets; feature-level FDR inside groups, for panels, or exact Model-X; costs pe
 | `permutation_importance` | model | model | yes | yes | yes | no |
 
 `encoded`: with a `cat_encoding`. `auto k`: refused at a fixed `k`, except for `within=`. `in cache`: given to `build_cache`. `model`: if the
-estimator can. `searched count`: refused at a fixed count. The classes (`CEFSPlusSelector`, ...) take what their functions take. Missing
-values in `y`, sparse matrices and, except for `permutation_importance`, date columns are refused everywhere. CatBoost needs a DataFrame.
+estimator can. `searched count`: refused at a fixed count. The classes (`CEFSPlusSelector`, ...) take what their functions take. Sparse
+matrices are refused everywhere. Missing values in `y` and date columns are refused everywhere but in `permutation_importance`: there drop
+rows without `y`, or the scores are missing or wrong. CatBoost needs a DataFrame; of a DataFrame `y` it silently uses only the first column.
+`StabilitySelector` draws whole groups only with `resample="groups"`.
 
 ## Refusals and traps
 
@@ -88,8 +103,10 @@ values in `y`, sparse matrices and, except for `permutation_importance`, date co
 4. **On panels pass `groups=` to `k="auto"`.** Otherwise traits that are constant per player look significant by chance.
 5. `k="auto"` is routed only for CEFS+; other filters need `groups`, `time` or a config. `AutoKConfig()` is a time holdout, not the router.
 6. `k` is an upper bound, `include=` comes on top of it, and with blocks it counts blocks.
-7. With many weak signals EBIC counts what is detectable, not what predicts best: `AutoKConfig.predictive("kfold")`.
-8. One near-duplicate pair takes all power from default knockoffs: `s_method="mvr"`, or `feature_groups="auto"`.
+7. With many weak signals EBIC counts what is detectable, not what predicts best: `AutoKConfig.predictive("kfold")`
+   (shuffled folds, so hindsight; for later dates `"time_holdout"`).
+8. One near-duplicate pair can take all power from default knockoffs (at 800 rows, a correlation of 0.995 did): `s_method="mvr"`, or
+   `feature_groups="auto"`, which gives up the FDR claim.
 9. CEFS+ sees monotone effects. For U-shapes add a transform or use `relevance="rf"`, Boruta or `ModelSelector`.
 10. An ID with several rows survives `target_cv`. Drop it or pass its groups.
 11. `GroupPurgedTimeSeriesSplit` fails when entities persist over time. Use `PurgedTimeSeriesSplit`.

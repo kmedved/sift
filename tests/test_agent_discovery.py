@@ -75,7 +75,8 @@ def test_every_public_name_is_on_a_card_and_every_listed_name_exists():
 def test_names_in_code_style_are_in_the_code():
     """Arguments, fields and results that the prose mentions exist somewhere in the package or in an example."""
     source = " ".join(path.read_text(encoding="utf-8") for path in (ROOT / "sift").rglob("*.py"))
-    elsewhere = {"current_features", "cefsplusselector__sample_weight", "x0_missing", "OMP_NUM_THREADS"}
+    elsewhere = {"current_features", "cefsplusselector__sample_weight", "x0_missing", "OMP_NUM_THREADS",
+                 "kmedved", "repos", "ahead_by", "GroupLassoCV", "penalty_groups"}
     known = elsewhere | {*re.findall(r"\w+", source), *(path.stem for path in (ROOT / "sift").rglob("*"))}
     fence = re.compile(r"^```.*?^```$", re.M | re.S)
     for name, text in TEXTS.items():

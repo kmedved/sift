@@ -112,6 +112,9 @@ print(report.selected_features, report.best_k, report.scores_by_k)
 - Cost is `n_estimators` x splits x counts. Start with 50 to 100 trees.
 - `catboost_regression` and `catboost_classif` return names only. `use_stability=True` keeps columns by frequency over bootstrap samples.
 - `catboost_params` wins over SIFT's arguments and warns on a conflict.
+- Counts, quantiles, survival: set the loss **and** the metric, which otherwise stays RMSE: `loss_function="Poisson", eval_metric="Poisson",
+  higher_is_better=False`, and the same with `"Quantile:alpha=0.9"`. **`"Cox"` needs `higher_is_better=True`**, or the worst count wins;
+  its `y` is the time, negative if censored.
 
 ## permutation_importance: explain a fitted model
 

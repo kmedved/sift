@@ -109,7 +109,14 @@ print(select_cefsplus(X, both, k=5))
 
 `select_cefsplus_binary` refits its logistic null after every step. `refit_every=5` is an approximate speed mode for long paths.
 `loss="brier"` hands a 0/1 target to Gaussian CEFS+, with that function's options. More than two classes are refused: use mRMR or JMI
-with `task="classification"`, or one target per class.
+with `task="classification"`, one target per class, or, for one conditional path over all classes, their dummies but one as 2-D `y` of
+`select_cefsplus`. With a fixed `k` or plain `k="auto"` it does not matter which class is dropped; with
+`AutoKConfig(k_method="evaluate")` the count can change. This treats the dummies as numbers; it is not a multinomial likelihood.
+
+```python
+label = np.where(y > 1, "high", np.where(y < -1, "low", "middle"))
+print(select_cefsplus(X, pd.get_dummies(label, drop_first=True, dtype=float), k=3))  # x0, x1, x2 in some order
+```
 
 `class_weight` changes the question from "what predicts" to "what separates balanced classes". Combine it with `sample_weight` only if
 the product is the weighting you mean.
