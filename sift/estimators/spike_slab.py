@@ -1026,7 +1026,8 @@ def _linear(Z, y, noise, neff, seed, sweeps=60):
     sw = np.sqrt(noise.w)
     A = noise(Z)
     sd = np.sqrt(noise.w @ (A * A))
-    live = sd > (0.05 if noise.maps or noise.linger else 1e-6)
+    # the filter for lingering noise leaves little of a steady column, but of the noise around it as well
+    live = sd > (0.005 if noise.linger else 0.05 if noise.maps else 1e-6)
     scale = np.where(live, 1 / np.maximum(sd, 1e-9), 0).astype(F)
     A = A * scale * sw[:, None]
     G = _cross(A, A)

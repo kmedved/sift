@@ -164,7 +164,7 @@ def test_lingering_noise_does_not_bring_columns_of_entities_or_dates_in(stays):
     X = X.join(pd.DataFrame(rng.normal(size=(50, 4))[year]).add_prefix("yearly")).assign(own=rng.normal(size=len(firm)))
     y = X["own"] + 3 * rng.normal(size=140)[firm] + rng.normal(size=50)[year] + noise
     assert select_bayes(X, y, groups=firm, time=year) == ["own"]
-    y = y + 5 * X["trait0"]
+    y = y + 3 * X["trait0"]
     assert set(select_bayes(X, y, groups=firm, time=year)) == {"own", "trait0"}
 
 
