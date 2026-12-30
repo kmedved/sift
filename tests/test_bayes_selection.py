@@ -48,6 +48,31 @@ def test_finds_a_line_a_curve_and_a_pair(table):
     assert view.to_dict()["metadata"]["selector"] == "bayes"
 
 
+def test_input_stays_as_it_is():
+    day = 1_700_000_000.0 + np.arange(60)
+    inputs = np.c_[day, day % 7], day % 5, np.arange(60) % 6, np.arange(60), np.ones(60)
+    before = [a.copy() for a in inputs]
+    frame = pd.DataFrame(inputs[0])
+    select_bayes(frame, inputs[1])
+    for a in inputs:
+        a.setflags(write=False)
+    X, y, groups, time, weights = inputs
+    select_bayes(X, y, groups=groups, time=time, sample_weight=weights)
+    assert all((a == b).all() for a, b in zip([*inputs, frame.to_numpy()], [*before, before[0]], strict=True))
+
+
+def test_effects_that_exclude_each_other_add_up():
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=500)
+    X = pd.DataFrame({"a": a, "b": a + 0.3 * rng.normal(size=500), "c": a + 0.3 * rng.normal(size=500)})
+    X["d"] = rng.normal(size=500)
+    result = select_bayes(X, X["a"] - (X["b"] + X["c"]) / 2 + rng.normal(size=500), return_result=True)
+    assert {*result.selected_features} == {"a", "b", "c"}
+    effects = result.diagnostics_["effects"].query("kind == 'difference'")  # a model has one of them per column
+    total = effects.loc[(effects["feature_1"] == "a") | (effects["feature_2"] == "a"), "chance"].sum()
+    assert result.ranking_.set_index("feature").loc["a", "relevance"] >= total > 0.8
+
+
 def test_yes_no_target_takes_any_two_labels(table):
     X, y = table
     won = select_bayes(X, np.where(y > y.median(), "won", "lost"))
@@ -87,6 +112,22 @@ def test_columns_of_entities_are_judged_by_the_number_of_entities():
     y = X["form"] + 2 * rng.normal(size=30)[player] + rng.normal(size=N)
     assert select_bayes(X, y, groups="player", time="day") == ["form"]
     assert len(select_bayes(X.drop(columns=["player", "day"]), y)) > 3  # what goes wrong without them
+
+
+@pytest.mark.parametrize("rows", [2, 10])
+@pytest.mark.parametrize("label", ["groups", "time"])
+def test_one_outcome_per_entity_counts_once(rows, label):
+    rng, entity = np.random.default_rng(0), np.repeat(np.arange(200), rows)
+    traits = rng.normal(size=(200, 10))
+    X = pd.DataFrame(traits[entity]).add_prefix("trait").assign(row=rng.normal(size=len(entity)))
+    y = (traits[:, 0] + rng.normal(size=200))[entity]
+    assert select_bayes(X, y, **{label: entity}) == ["trait0"]
+
+
+def test_few_entities_with_one_outcome_each():
+    X, entity = np.random.default_rng(0).normal(size=(64, 4)), np.repeat(np.arange(8), 8)
+    for y in (entity, entity % 2, entity // 3 + np.tile(np.arange(8), 8)):  # the last: entity plus day, no noise
+        assert select_bayes(X, y, groups=entity, time=np.tile(np.arange(8), 8)) == []
 
 
 def test_level_of_the_target_and_length_of_entities_do_not_matter():

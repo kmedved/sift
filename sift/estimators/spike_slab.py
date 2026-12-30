@@ -285,14 +285,16 @@ def _judge(r, codes, follows, w, spread):
     full = Noise(w, codes, [np.ones(u.max() + 1) for u in codes])
     lost = sum(u.max() for u in codes)
     linger = 0.0
-    if follows is not None:
-        e, i = full(r) / np.sqrt(spread), np.flatnonzero(follows)
+    e = full(r)
+    row, whole = float(w @ (e * e)), float(w @ (r - w @ r) ** 2)
+    if follows is not None and row > 1e-9 * whole:
+        e, i = e / np.sqrt(spread), np.flatnonzero(follows)
         k = float(e[i] @ e[i - 1] / max(np.sqrt((e[i] @ e[i]) * (e[i - 1] @ e[i - 1])), 1e-12))
         k += (1 + 3 * k) * _hidden(w, spread, follows)
         if k > max(0.05, 4 / np.sqrt(len(i))):
             linger = min(k, 0.97)
     r = Noise(w, linger=linger, follows=follows).lingering(r)
-    ve = float(n * (w @ full(r) ** 2) / max(n - lost, 1))
+    ve = max(float(n * (w @ full(r) ** 2) / max(n - lost, 1)), 1e-6 * whole, 1e-30)
     shares = []
     for u in codes:
         tot = np.bincount(u, w)
@@ -523,6 +525,8 @@ def _gibbs(
     start,
     size,
     kind,
+    first,
+    second,
     decay,
     rho,
     term,
@@ -557,6 +561,8 @@ def _gibbs(
     big, lp = np.zeros(U, np.int64), np.zeros(U)
     keep, cl, cx = np.zeros(M, np.int64), np.zeros(M), np.zeros(M)
     imp, pip, coef, cimp, cpip = np.zeros(U), np.zeros(U), np.zeros(d), np.zeros(M), np.zeros(M)
+    p = first.max() + 1  # columns; here: how likely each has a role, or a line or curve, in this draw
+    role, alone, here, lone = np.zeros(p), np.zeros(p), np.zeros(p), np.zeros(p)
     tau = np.full(3, 0.016)  # the two kinds of pair share one effect size
     few = np.array(
         [0.5, 0.2, 0.1, 0.1, 0.2]
@@ -738,10 +744,17 @@ def _gibbs(
         both = tot + ctot
         if note:  # credit every candidate with its chance, not only the one drawn
             kept += 1
+            here[:] = 0
+            lone[:] = 0
             for i in range(U):
                 if pr[i] > 1e-6 * both:
                     x = pr[i] / both
                     pip[i] += x
+                    here[first[i]] += x
+                    if second[i] < 0:
+                        lone[first[i]] += x
+                    else:
+                        here[second[i]] += x
                     for t in range(start[i], start[i] + size[i]):
                         g = rho[t] * np.exp(min(gain[t], 600.0)) * np.sqrt(lam[t] / v[t])
                         imp[i] += x * g / (1 - rho[t] + g) * (u[t] / v[t]) ** 2
@@ -749,6 +762,19 @@ def _gibbs(
                 x = cl[q] / both
                 cpip[keep[q]] += x
                 cimp[keep[q]] += x * cx[q] ** 2
+                here[ci[keep[q]]] += x
+                here[cj[keep[q]]] += x
+            for q in range(nu):  # effects that stay in the model
+                i = units[q]
+                if i >= U:
+                    here[ci[i - U]] = here[cj[i - U]] = 1
+                elif second[i] < 0:
+                    here[first[i]] = lone[first[i]] = 1
+                else:
+                    here[first[i]] = here[second[i]] = 1
+            for i in range(p):
+                role[i] += min(here[i], 1.0)
+                alone[i] += min(lone[i], 1.0)
         r = np.random.random() * both
         new = -1
         if r < ctot:
@@ -812,7 +838,7 @@ def _gibbs(
                     coef[cj[q]] += x * cg[q]
                     if own[a] != new:
                         cimp[q] += x * x
-    return imp / kept, pip / kept, coef / kept, cimp / kept, cpip / kept
+    return imp / kept, pip / kept, coef / kept, cimp / kept, cpip / kept, role / kept, alone / kept
 
 
 def _coverage(C, m, pk, mp, k):
@@ -901,6 +927,8 @@ def _plain(p, live, votes):
         start=np.arange(p),
         size=np.ones(p, np.int64),
         kind=np.zeros(p, np.int64),
+        first=np.arange(p),
+        second=np.full(p, -1),
         decay=one,
         rho=one.copy(),
         term=np.zeros(p, np.int64),
@@ -949,6 +977,8 @@ def _draw(G, z0, yy, neff, D, V, sweeps, seed):
         D["start"],
         D["size"],
         D["kind"],
+        D["first"],
+        D["second"],
         D["decay"],
         D["rho"].copy(),
         D["term"],
@@ -1003,6 +1033,8 @@ def _shared_noise(Z, y, w, spread, neff, codes, follows, seed):
     best = None
     for start in (1.0, 0.0) if codes else (0.0,):
         T = Noise(w, codes, [np.full(u.max() + 1, start) for u in codes])
+        if w @ T(y) ** 2 < 1e-9 * (w @ (y - w @ y) ** 2):  # labels that tell the target exactly leave nothing to fit
+            continue
         for _ in range(2):
             o = _linear(Z, T(y), T, neff, seed)
             T = _judge(y - o["fitted"], codes, follows, w, spread)
@@ -1328,6 +1360,8 @@ def _dictionary(M, cs, pk):
         start=start,
         size=size,
         kind=kind,
+        first=np.concatenate([np.arange(p), cs, pk[:, 0], pk[:, 0]]).astype(np.int64),  # the columns of each effect
+        second=np.concatenate([np.full(p + len(cs), -1), pk[:, 1], pk[:, 1]]).astype(np.int64),
         decay=decay,
         rho=rho,
         term=term,
@@ -1342,8 +1376,8 @@ def _sample(M, D, y, sweeps, seeds):
     z0, yy = np.concatenate([_cross(A, y), _cross(P, y)]), y @ y
 
     def one(seed):
-        imp, pip, coef, cimp, cpip = _draw(D["G"], z0, yy, M["neff"], D, M["V"], sweeps, seed)
-        out = dict(coef=coef)
+        imp, pip, coef, cimp, cpip, role, alone = _draw(D["G"], z0, yy, M["neff"], D, M["V"], sweeps, seed)
+        out = dict(coef=coef, role=role, alone=alone)
         for name, v, c in (("size", imp, cimp), ("prob", pip, cpip)):
             curve = np.zeros(p)
             curve[cs] = v[p : p + len(cs)]
@@ -1439,29 +1473,48 @@ def _finish(M, seed):
         y = (target.given(fitted / M["sw"] * M["scale"], M["center"]) / M["scale"] * M["sw"]).astype(F)
     runs = _sample(M, D, y - _missed(M, D, o["coef"], y), SWEEPS, [seed + 1000 * k for k in range(CHAINS)])
     o = {k: [np.mean([r[k][q] for r in runs], axis=0) for q in range(4)] for k in ("size", "prob")}
-    line, curve, pair, diff = o["prob"]
+    role, alone = (np.mean([r[k] for r in runs], axis=0) for k in ("role", "alone"))
     big = np.argsort(-o["size"][3])[:600]
     pk = np.concatenate([D["pk"], np.column_stack([V["i"], V["j"]])[big]])
     rank = _coverage(M["C"], o["size"][0] + o["size"][1], pk, np.concatenate([o["size"][2], o["size"][3][big]]), 100)
-    off = (1 - np.minimum(line, 1)) * (1 - np.minimum(curve, 1))  # chance that a column has no role at all
-    alone = 1 - off
-    for q, v in ((D["pk"], pair), (np.column_stack([V["i"], V["j"]]), diff)):
-        np.multiply.at(off, q[:, 0], 1 - np.minimum(v, 1))
-        np.multiply.at(off, q[:, 1], 1 - np.minimum(v, 1))
+    rest = np.argsort(-role, kind="stable")
+    rank = np.concatenate([rank, rest[~np.isin(rest, rank)]])
     return dict(
         rank=[int(j) for j in rank],
-        selected=[int(j) for j in rank if off[j] < 0.5],
-        role=1 - off,
+        selected=[int(j) for j in rank if role[j] > 0.5],
+        role=role,
         alone=alone,
         pairs=D["pk"],
-        pair=pair,
+        pair=o["prob"][2],
         close=np.column_stack([V["i"], V["j"]]),
-        diff=diff,
+        diff=o["prob"][3],
     )
+
+
+def _outcomes(X, y, w, groups, time):
+    """One row per entity (or time) if the target has a single value there: its rows are then one outcome, not many."""
+    labels = [groups, time]
+    for k in (0, 1):
+        if labels[k] is None:
+            continue
+        rows = w > 0
+        X, y, w, labels = X[rows], y[rows], w[rows], [g if g is None else g[rows] for g in labels]
+        level, at, u = np.unique(labels[k], return_index=True, return_inverse=True)
+        if len(level) == len(y) or len(level) < 2 or (y != y[at][u]).any():
+            continue
+        S, ok = sp.csr_matrix((w, (u, np.arange(len(u))))), np.isfinite(X)
+        with np.errstate(invalid="ignore"):
+            X = (S @ np.where(ok, X, 0).astype(np.float64) / (S @ ok.astype(np.float64))).astype(F)
+        same = [g is not None and (g == g[at][u]).all() for g in labels]
+        labels = [g[at] if s else None for g, s in zip(labels, same)]
+        if k == 0:
+            labels[0] = None
+        y, w = y[at], np.bincount(u, w) / np.bincount(u)
+    return X, y, w, *labels
 
 
 def search(X, y, w, groups, time, seed):
     """Ranking, selected columns, and the chance of a role, and of a line or curve, for every column; the chance of
     every shortlisted pair, and of every difference of two correlated columns. y and w are finite, X may have missing
     values, groups and time are integer codes or None."""
-    return _finish(_build(X, y, w, groups, time, seed), seed)
+    return _finish(_build(*_outcomes(X, y, w, groups, time), seed), seed)

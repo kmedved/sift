@@ -140,8 +140,9 @@ Quality of the ranking in the first / second test: 1 has all true columns on top
 | Curves, pairs, rules | 0.77 / 0.77 | 0.27 / 0.59 | 0.25 / 0.56 | 0.63 / 0.48 |
 | False share of the chosen columns | 12% / 9% | 64% / 60% | 37% / 25% | |
 
-The noise of weighted and grouped rows was corrected after these tests; a rerun gives the same quality. On 164 new tests with weights
-that tell the precision, it finds 40% more of the true columns than the version tested, with 14% false choices.
+The noise of weighted and grouped rows and the chance of a column were corrected after these tests. A rerun, no longer blind, ranks as
+well and has a few more false choices, 13% / 11%. On 164 new tests with weights that tell the precision, it finds 40% more of the true
+columns than the version tested, with 14% false choices.
 
 - **Use it to learn which columns matter, not to predict better.** On real outcomes its order predicted slightly worse than CEFS+. On three
   panels of basketball players its set did better for other players of the same years. It cannot tell which effects will last: for later
@@ -150,8 +151,8 @@ that tell the precision, it finds 40% more of the true columns than the version 
 - **Near-copies split the chance.** On 160 rows with 10,000 columns that largely repeat each other it chose 1 to 4, not even the first of
   its own ranking, and they predicted badly; its first 20 did well. When the set looks too short, read `ranking_`.
 - `relevance` is the chance under this model, not an error rate. For a claim at `q` use `select_fdr` (`knockoffs`).
-- Pass `groups=` and `time=`: rows of an entity or a day may share noise, and noise may linger. With `time=` alone, all rows are one
-  series. Without them, slow or entity-constant columns look useful by chance.
+- Pass `groups=` and `time=`: rows of an entity or a day may share noise (looked for with more than three rows each), and noise may
+  linger. With `time=` alone, all rows are one series. Without them, slow or entity-constant columns look useful by chance.
 - Only the average of `y` is modelled. A column that changes nothing but the spread stays out.
 - With many rows and strong effects a few neighbours of the true columns can come in, because no shape fits exactly: 0.6 a table on six
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.

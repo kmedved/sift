@@ -318,6 +318,11 @@ without the correction on new effects in the tables of the second test: with wei
 and 0.37 instead of 0.13 false ones chosen; without weights almost nothing changes. `results/select_bayes_regression_2026-12-30.csv` has both blind
 tests again with the corrected version. These are checks, not blind results: scores are level (+0.002 and 0.000 on the tests that changed).
 
+A review before the merge found that the chance of a column was put together as if effects that exclude each other were independent, and
+that a target with one value per entity was not handled. `results/select_bayes_regression_2_2026-12-30.csv` has the blind tests with the
+final version: the ranking scores are the same as in the file before, and 56 of the 822 selected sets changed. On tests with planted columns
+the mean false share is 12.7% and 10.6%; it was 11.9% and 8.8% for the version that ran the second blind test.
+
 ## Output Schema
 
 Aggregated output is a JSON object:

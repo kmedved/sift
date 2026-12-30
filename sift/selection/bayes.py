@@ -40,7 +40,9 @@ def select_bayes(
         they stand for classes. Outlying values are pulled in.
     groups : array-like or str, optional
         Entity of each row, or the name of a column of ``X``, which is then no candidate. Rows of an entity may share
-        noise, so a column that is constant per entity is judged by the number of entities, not of rows.
+        noise, so a column that is constant per entity is judged by the number of entities, not of rows. That takes at
+        least five entities with more than three rows each on average; with fewer rows they count as independent. If
+        ``y`` has a single value per entity, or per time, the rows are averaged to one outcome each.
     time : array-like or str, optional
         Time of each row, or the name of a column of ``X``. Rows at one time may share noise, and noise may linger from
         one row of an entity to the next; without ``groups`` and with mostly distinct times all rows are one series.
@@ -71,6 +73,9 @@ def select_bayes(
     Notes
     -----
     The chances are those of the model, not a false discovery rate: with ``q`` in mind use ``select_fdr``.
+
+    A sampled model holds about 100 terms (lines, shapes, products) at most, which also limits how many columns can be
+    selected.
 
     Near-copies share the chance. If any of ten columns could carry an effect, each may stay under one half and none
     is selected, although the ranking has one of them first. For a set that predicts well, take the first ``k`` rows of
@@ -115,7 +120,7 @@ def select_bayes(
         raise ValueError("Every column of X is constant or missing in the rows with weight; there is nothing to select")
     far = np.maximum(np.abs(low), np.abs(high)) > 1e3 * (high - low)
     if far.any():  # single precision would blur columns that vary little around a large number, such as dates
-        values[:, far] -= low[far]
+        values = np.where(far, values - np.where(far, low, 0), values)  # a new array: this one can be the caller's
 
     n_features = values.shape[1]
     role = alone = np.zeros(n_features)
