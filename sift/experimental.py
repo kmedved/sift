@@ -1,4 +1,4 @@
-"""Staged access to SIFT's research-oriented automatic-k helpers."""
+"""SIFT's newest selector, ``select_bayes``, and staged access to its research-oriented automatic-k helpers."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from sift.selection.auto_k_xfit import (
     select_k_xfit_objective as _select_k_xfit_objective,
     xfit_objective_curves as _xfit_objective_curves,
 )
+from sift.selection.bayes import select_bayes
 from sift.selection.path_eval import (
     FeaturePathEvaluationResult as _FeaturePathEvaluationResult,
 )
@@ -54,7 +55,7 @@ _EXPERIMENTAL_OBJECTS = {
     "compute_objective_for_path": _compute_objective_for_path,
 }
 
-__all__ = list(_EXPERIMENTAL_OBJECTS)
+__all__ = ["select_bayes", *_EXPERIMENTAL_OBJECTS]
 
 
 def __getattr__(name: str) -> Any:

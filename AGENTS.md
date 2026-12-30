@@ -34,6 +34,8 @@ and where things are. It does not ship in the wheel.
 - `select_fdr` stands beside the dispatcher: it is asked for `q`, not for a count, always returns a `KnockoffSelectionResult`, and uses the
   knockoff+ threshold. It shares the rank-Gaussian `FeatureCache` with CEFS+.
 - `ModelSelector` and the CatBoost preset share `selection/orchestration.py`.
+- `estimators/spike_slab.py` passed a blind test as it is (`benchmarks/README.md`). A change that moves its answers needs a new test, on
+  tables and planted effects that nobody has tuned it on.
 - Selector classes clone, validate names and order of the columns in `transform`, and lose their fitted state when a refit fails.
 - **`sift/__init__.py` is lazy.** A public name stands in `__all__`, in `_HOME` and under `TYPE_CHECKING`, and nothing heavy loads before it
   is used. `python -m sift` answers in under 0.2 s and reads its texts with `importlib.resources`, never from the checkout.
@@ -94,5 +96,6 @@ Before a release: the whole suite with `python -m pytest -q`, the version in `si
 | Scores and caches | `estimators/relevance.py`, `joint_mi.py`, `copula.py` (`FeatureCache`), `classic_cache.py` |
 | Results | `selection/result.py`, `view*.py`, `path_eval.py`, `reproducibility.py` |
 | Model-backed search, comparison, splits | `selection/model_selector.py`, `orchestration.py`, `compare.py`, `purged_cv.py`, `catboost*.py`, `scoring.py` |
+| Bayesian search | `selection/bayes.py` (`select_bayes`), `estimators/spike_slab.py` (its engine) |
 | Resampling and importance | `stability.py`, `selection/stabilized.py`, `boruta.py`, `importance.py`, `_permute.py` |
 | Samples of rows | `sampling/smart.py`, `chronological.py`, `anchors.py`, `stability.py` (bootstrap splits) |

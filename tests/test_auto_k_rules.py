@@ -142,7 +142,7 @@ def test_experimental_import_forms_and_missing_name_contract():
         warnings.simplefilter("always")
         namespace = {}
         exec("from sift.experimental import *", namespace)
-    assert {name for name in namespace if not name.startswith("__")} == set(EXPERIMENTAL_NAMES)
+    assert {name for name in namespace if not name.startswith("__")} == {"select_bayes", *EXPERIMENTAL_NAMES}
     assert len(caught) == len(EXPERIMENTAL_NAMES)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

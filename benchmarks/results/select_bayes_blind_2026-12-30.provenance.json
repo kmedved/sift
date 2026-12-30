@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-30",
+  "tests": 410,
+  "csv_sha256": "a15455d6b87c78f287943f9b3fe9ec90504fbaac26b046edf8f92a83a481d798",
+  "machine": "Mac Studio (arm64), one thread per test",
+  "tested_method_sha256": "20af913e45d13673e7991efdbc63f39c7a82d413299b468c96b1aef6f61bb95c",
+  "generator_sha256": "6335989a4981d55845de89a2b2cc021ad852f1ee61756291cbbc7dac3e4f2e8b",
+  "manifest_sha256": "f195129d559008d06d976deb88a2c054318877f6066d6e22eb99f68d3c9b4ef6",
+  "author": "Gemini 4 Neon, given the interface and the five reference methods, not the method or its practice tests",
+  "columns": {
+    "score": "ranking quality, credit falls with the rank; 0 is a random order, 1 has all true columns first; near-copies (correlation above 0.88) earn part; empty for families nothing and decoy",
+    "picked": "columns in the method's own set; empty for rankings without one",
+    "false_share": "share of that set that is no true column and has no correlation of 0.9 with one; for decoy the share of shuffled columns; for nothing 1 if anything was picked",
+    "seconds": "wall time with 14 tests at once"
+  },
+  "families": {
+    "additive": "162 targets from lines and other monotone effects",
+    "other": "162 from curves, pairs, rules, regimes, spread",
+    "nothing": "36 without a real column",
+    "decoy": "50 real outcomes, every column with a shuffled copy"
+  },
+  "averages": "tests within a table first, then tables",
+  "marks": [
+    {
+      "mark": "additive: at most 0.02 behind the best reference",
+      "result": "0.091 ahead of elastic net, 95% interval 0.055 to 0.128"
+    },
+    {
+      "mark": "other: at least 0.10 ahead of the best reference, interval above 0",
+      "result": "0.140 ahead of LightGBM gain, 0.083 to 0.206"
+    },
+    {
+      "mark": "false share at most 0.25 and not above that of the best reference with a set",
+      "result": "0.12, elastic net 0.64"
+    },
+    {
+      "mark": "fewer than 1 pick on average when nothing is real",
+      "result": "0.94, all from two series without groups; 0 in the package"
+    },
+    {
+      "mark": "twice the decoy share at most 0.25, picks on at least 80% of the real outcomes",
+      "result": "0.13, 90%"
+    }
+  ],
+  "known_weakness": "targets where columns change only the spread: LightGBM gain 0.49, select_bayes -0.02"
+}

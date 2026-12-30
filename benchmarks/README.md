@@ -296,6 +296,14 @@ hard release gates:
 | relevance | 50,000 | 2,000 | 11 | 14.748 | 0.302 | 0.279 | 5.915 | 0.912 | 22.243 |
 | cefsplus | 50,000 | 2,000 | 1 | 14.752 | 0.295 | 0.000 | 0.783 | 0.136 | 15.965 |
 
+## Recorded blind test of `select_bayes`
+
+`results/select_bayes_blind_2026-12-30.csv` has one row per test and method: 410 tests on 18 public tables, written by an agent that had seen
+neither the method nor its practice tests. The five pass marks were fixed before the run; all were met. `finder` is the version that was
+tested. `select_bayes` is the version in the package, run afterwards: it also takes noise that lingers in a series without `groups` into
+account, a gap that the test had shown on 16 tests, and it rounds weights as the other selectors do. Nothing else moved. The sidecar has the
+marks, the hashes and the meaning of the columns. The tables and the generator are not in this repository.
+
 ## Output Schema
 
 Aggregated output is a JSON object:

@@ -1,11 +1,12 @@
 # stability: which columns keep coming back, and which carry anything at all
 
-Two questions that a single ranking cannot answer:
+Three questions that a single ranking cannot answer:
 
 - **Would another sample choose the same columns?** `StabilitySelector` (lasso or logistic regression) or `Stabilized` (any selector).
 - **Which columns carry any information, redundant ones included?** Boruta: every column against shuffled copies of the columns.
+- **Which columns does the target really depend on, and how?** `select_bayes`: lines, curves and pairs compete in one model.
 
-Neither controls a false discovery rate (`knockoffs`) nor looks for the best predicting set (`auto-k`, `models`).
+None controls a false discovery rate (`knockoffs`) nor looks for the best predicting set (`auto-k`, `models`).
 
 ```python
 import numpy as np
@@ -30,6 +31,7 @@ print(select_boruta(X, y))                           # x0, x1, x2, also the copy
 | `StabilitySelector` | splits the votes | no, linear | frequencies | 0.01 s |
 | `Stabilized(selector)` | as the wrapped selector does | as the wrapped selector does | frequencies | 30 fits of it |
 | Boruta | yes, both | yes, random forest | accepted, tentative, rejected | 0.5 s |
+| `select_bayes` | splits the chance | yes, curves and pairs | chance of a role | 0.2 s |
 
 **Near-copies split the vote.** If two columns replace each other from draw to draw, each may stay under the threshold although one of them
 is always there. Look at the frequencies before you drop both; with `store_proxies=True` the clusters of the view (`results`) report how
@@ -114,6 +116,43 @@ trimmed = BorutaSelector(max_iter=30, max_features=3).fit(X, y).transform(X)
 - `cat_encoding="target_cv"`, `"ordinal"` and `"frequency"` work; `onehot` does not.
 - Cost: `max_iter` forests on twice the columns. Screen thousands of columns first.
 
+## select_bayes: what the target depends on (experimental)
+
+One search samples many models built from straight lines, curves (U-shapes, thresholds), pairs that act together, and differences of close
+columns, and keeps the columns with a role in more than half of them. There is no count and nothing to tune.
+
+```python
+from sift.experimental import select_bayes
+
+shaped = X["x0"] + X["x1"] ** 2 + 1.5 * X["x2"] * X["x3"] + rng.normal(size=n)
+found = select_bayes(X.drop(columns="copy"), shaped, return_result=True)
+print(found.selected_features)                 # x0, x1, x2, x3 in some order
+print(found.ranking_.head())                   # relevance: chance of any role; alone: of one outside pairs
+print(found.diagnostics_["effects"].head(3))   # pairs that act together, differences that matter
+```
+
+A blind test of 2026-12-30: another author planted 324 targets in 18 public tables, and 36 without any real column. Quality of the ranking:
+1 has all true columns on top, 0 is a random order.
+
+| | `select_bayes` | elastic net | CEFS+ | LightGBM gain |
+| --- | --- | --- | --- | --- |
+| Lines and other monotone effects | 0.74 | 0.64 | 0.61 | 0.36 |
+| Curves, pairs, rules | 0.77 | 0.27 | 0.25 | 0.63 |
+| False share of the chosen columns | 12% | 64% | 37% | |
+
+- **Use it to learn which columns matter, not to predict better.** On real outcomes its order predicted slightly worse than CEFS+.
+- **Near-copies split the chance.** On 160 rows with 10,000 columns that largely repeat each other it chose 1 to 4, not even the first of
+  its own ranking, and they predicted badly; its first 20 did well. When the set looks too short, read `ranking_`.
+- `relevance` is the chance under this model, not an error rate. For a claim at `q` use `select_fdr` (`knockoffs`).
+- Pass `groups=` and `time=`: rows of an entity or a day may share noise, and noise may linger. With `time=` alone, all rows are one
+  series. Without them, slow or entity-constant columns look useful by chance.
+- Only the average of `y` is modelled. A column that changes nothing but the spread stays out.
+- From about 50,000 rows a strong curve can bring in neighbours of its column. They come last, have `alone` near 0, and their pairs in
+  `effects` all share that column.
+- An integer target with three or more values is a measurement, not classes.
+- Cost with 100 to 3,000 columns: 1 to 5 s up to 50,000 rows, 17 s for 200,000 x 300. Memory grows with the square of the columns, about 4 GB
+  for 10,000. The same seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
+
 ## Combine answers instead of averaging them
 
 A sensible order for a new table: Boruta or a filter with large `k` to remove noise; CEFS+ with `k="auto"` for a compact set; `Stabilized`
@@ -126,4 +165,5 @@ Voting over methods is not a guarantee of anything: they see the same rows and m
 sift: StabilitySelector StabilitySelector.get_feature_info StabilitySelector.set_threshold StabilitySelector.tune_threshold
 sift: StabilitySelector.get_coef_stability stability_regression stability_classif Stabilized
 sift: select_boruta BorutaSelector BorutaResult BorutaResult.get_feature_ranking select_boruta_shap
+sift.experimental: select_bayes
 ```

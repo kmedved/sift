@@ -36,6 +36,7 @@ rebuild the feature, and do not install into a shared runtime.
 | CEFS+ for three or more classes | The class dummies but one as 2-D `y` in `select_cefsplus` (`filters`) |
 | Selection for counts, quantiles or survival | `catboost_select(loss_function=, eval_metric=)` (`models`); for counts and quantiles also `ModelSelector` or Boruta with such a model |
 | A relevance score of your own (SHAP, distance correlation, a prior) | `mrmr_select(values, score, k)` (`caches`) |
+| Bayesian variable selection, spike and slab, inclusion probabilities, a search for interactions | `sift.experimental.select_bayes` |
 | BIC, elbow, permutation gap, changepoint, posterior over the count | `AutoKConfig(k_method=...)` |
 | RFECV, sequential or nested selection with any estimator | `ModelSelector(nested=True)` |
 | Bootstrap votes around any selector | `Stabilized(selector)` |
@@ -48,7 +49,7 @@ rebuild the feature, and do not install into a shared runtime.
 | Leak-free target encoding | `cat_encoding="target_cv"` |
 | Coresets, hard-example sampling, thinning a panel | `sample_rows` |
 
-**Real gaps**: group lasso; a multinomial likelihood in CEFS+; searching or building interactions; count, quantile or survival losses in the
+**Real gaps**: group lasso; a multinomial likelihood in CEFS+; building columns from interactions; count, quantile or survival losses in the
 filters, `StabilitySelector` and knockoffs; an FDR claim with `feature_groups=` (for the groups or their columns), for panels, or exact
 Model-X; costs per feature; sparse matrices, or tables read in chunks; GPU outside CatBoost.
 
@@ -68,6 +69,7 @@ rapmkit; team or player ratings from game results in ratingkit.
 | Players over time (panel, longitudinal, backtest) | `groups=`, `time=`, `within=` | `panels` |
 | Categories, missing values, weights | `cat_encoding=`, `sample_weight=` | `data-types` |
 | Reproducible or all-relevant set (robustness, noise removal) | `StabilitySelector`, `Stabilized`, `select_boruta` | `stability` |
+| Which columns matter, curves and pairs included, with few false picks | `sift.experimental.select_bayes` | `stability` |
 | Which recipe predicts best (ablation, benchmark) | `compare` | `models` |
 | Selection by a given model; explain a fitted model | `ModelSelector`, `catboost_select`, `permutation_importance` | `models` |
 | Too many rows to train on (downsampling) | `sample_rows` | `sampling` |
@@ -85,6 +87,7 @@ rapmkit; team or player ratings from game results in ratingkit.
 | `select_fdr` | no | yes | yes | no | no | no |
 | `StabilitySelector` | no | yes | yes | yes | yes | no |
 | `select_boruta` | encoded | yes | yes | yes | yes | no |
+| `select_bayes` | no | yes | yes | yes | no | no |
 | `ModelSelector` | model | model | yes | searched count | yes | no |
 | `catboost_select` | yes | yes | yes | yes | yes | no |
 | `permutation_importance` | model | model | yes | yes | yes | no |
@@ -107,7 +110,7 @@ rows without `y`, or the scores are missing or wrong. CatBoost needs a DataFrame
    (shuffled folds, so hindsight; for later dates `"time_holdout"`).
 8. One near-duplicate pair can take all power from default knockoffs (at 800 rows, a correlation of 0.995 did): `s_method="mvr"`, or
    `feature_groups="auto"`, which gives up the FDR claim.
-9. CEFS+ sees monotone effects. For U-shapes add a transform or use `relevance="rf"`, Boruta or `ModelSelector`.
+9. CEFS+ sees monotone effects. For U-shapes and pairs use `select_bayes`, Boruta or `ModelSelector`, or add a transform.
 10. An ID with several rows survives `target_cv`. Drop it or pass its groups.
 11. `GroupPurgedTimeSeriesSplit` fails when entities persist over time. Use `PurgedTimeSeriesSplit`.
 12. Select on all rows; sample them for the final fit, not for the selection. The filters are rarely the slow part.
@@ -119,7 +122,7 @@ rows without `y`, or the scores are missing or wrong. CatBoost needs a DataFrame
 - `knockoffs`: what the guarantee says, empty results, statistics, correlated columns, e-values
 - `panels`: groups, time, within effects, purged splits, traits of entities
 - `data-types`: encodings, near-unique IDs, missing values, targets, weights
-- `stability`: selection frequencies, wrapping any selector, Boruta
+- `stability`: selection frequencies, wrapping any selector, Boruta, the Bayesian search `select_bayes`
 - `models`: `compare`, `ModelSelector`, CatBoost, permutation importance
 - `sampling`: rows for the final fit, methods, how many, what did not work
 - `results`: views, curves, stand-ins, manifests, logging, messages
