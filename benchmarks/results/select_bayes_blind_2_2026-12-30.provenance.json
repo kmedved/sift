@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-30",
+  "tests": 412,
+  "csv_sha256": "1e0de7a3f653dd7204cb7692411dd1e521b3f47622aeaaebbf051e7e10b343ef",
+  "machine": "Mac Studio (arm64), one thread per test",
+  "tested": {
+    "select_bayes": "commit a3896e5, engine sha256 5e3cd08380e1f71dc630c2e6a4afd6ee9cdd2a1f46f9d5a68814c4ba5b4b4753",
+    "select_bayes_before_fix": "commit 0229248, engine sha256 951f4727504b04a6419f77793bcf048659ac8cca0d012cf919689dade2727474",
+    "afterwards": "the package also runs its eight repeats in parallel threads; on twelve tables every output number was identical"
+  },
+  "generator_sha256": "7ede1f5d7ede1bb45183f389d85dc2da182d8fc4215cd1b2e388030429643ee3",
+  "manifest_sha256": "240f6a8212386d1a5e8ca00903e6b307c10fc8684062ed7864cb2eee02f8e670",
+  "author": "GPT-6.3 Astra, given the interface and the five reference methods, not the method, its practice tests or the first blind test",
+  "references": "run by the author; 21 tests run again here gave the same scores",
+  "columns": {
+    "score": "the author's ranking quality with credit for stand-ins; 0 is a random order, 1 is perfect; empty for families nothing and decoy",
+    "exact": "the same, only the true columns count",
+    "picked": "columns in the method's own set; empty for rankings without one",
+    "false_share": "share of that set that is neither true nor a stand-in; for decoy the share of shuffled columns",
+    "seconds": "wall time, five tests at once (references: eight)"
+  },
+  "families": {
+    "additive": "166 targets from effects of single columns in one direction, 54 with 20,000 to 38,400 rows",
+    "other": "166 from curves, pairs and rules, 54 long",
+    "nothing": "30 without a real column, 10 long",
+    "decoy": "50 real outcomes, every column with a shuffled copy, 15 long"
+  },
+  "averages": "tests within a table first, then tables",
+  "marks_of_select_bayes": [
+    {
+      "mark": "additive: at most 0.02 behind the best reference",
+      "result": "0.054 ahead of elastic net, 95% interval 0.015 to 0.098",
+      "met": true
+    },
+    {
+      "mark": "other: at least 0.10 ahead of the best reference, interval above 0",
+      "result": "0.184 ahead of elastic net, 0.126 to 0.247",
+      "met": true
+    },
+    {
+      "mark": "false share at most 0.25 and not above that of the best reference with a set",
+      "result": "0.089, elastic net 0.602",
+      "met": true
+    },
+    {
+      "mark": "fewer than 1 pick on average when nothing is real",
+      "result": "0.07",
+      "met": true
+    },
+    {
+      "mark": "twice the decoy share at most 0.25, picks on at least 80% of the real outcomes",
+      "result": "0.077, 100%",
+      "met": true
+    },
+    {
+      "mark": "long planted tests: false share at most 0.15 and below that of the version before the fix",
+      "result": "0.047 against 0.044, 95% interval of the difference -0.001 to 0.007",
+      "met": false
+    },
+    {
+      "mark": "ordinary planted tests: score at most 0.01 below the version before the fix",
+      "result": "0.001 above",
+      "met": true
+    }
+  ],
+  "why_the_long_mark_was_missed": "effects in the long tests have t-values of at most about 43 by design; the fix changes little below about 100. See the long-tables file."
+}

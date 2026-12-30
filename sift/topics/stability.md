@@ -131,14 +131,14 @@ print(found.ranking_.head())                   # relevance: chance of any role; 
 print(found.diagnostics_["effects"].head(3))   # pairs that act together, differences that matter
 ```
 
-A blind test of 2026-12-30: another author planted 324 targets in 18 public tables, and 36 without any real column. Quality of the ranking:
-1 has all true columns on top, 0 is a random order.
+Two blind tests of 2026-12-30, each by an author who did not know the method: 324 and 332 planted targets in 18 and 14 public tables.
+Quality of the ranking in the first / second test: 1 has all true columns on top, 0 is a random order.
 
 | | `select_bayes` | elastic net | CEFS+ | LightGBM gain |
 | --- | --- | --- | --- | --- |
-| Lines and other monotone effects | 0.74 | 0.64 | 0.61 | 0.36 |
-| Curves, pairs, rules | 0.77 | 0.27 | 0.25 | 0.63 |
-| False share of the chosen columns | 12% | 64% | 37% | |
+| Lines and other monotone effects | 0.74 / 0.55 | 0.64 / 0.50 | 0.61 / 0.47 | 0.36 / 0.29 |
+| Curves, pairs, rules | 0.77 / 0.77 | 0.27 / 0.59 | 0.25 / 0.56 | 0.63 / 0.48 |
+| False share of the chosen columns | 12% / 9% | 64% / 60% | 37% / 25% | |
 
 - **Use it to learn which columns matter, not to predict better.** On real outcomes its order predicted slightly worse than CEFS+.
 - **Near-copies split the chance.** On 160 rows with 10,000 columns that largely repeat each other it chose 1 to 4, not even the first of
@@ -147,11 +147,11 @@ A blind test of 2026-12-30: another author planted 324 targets in 18 public tabl
 - Pass `groups=` and `time=`: rows of an entity or a day may share noise, and noise may linger. With `time=` alone, all rows are one
   series. Without them, slow or entity-constant columns look useful by chance.
 - Only the average of `y` is modelled. A column that changes nothing but the spread stays out.
-- From about 50,000 rows a strong curve can bring in neighbours of its column. They come last, have `alone` near 0, and their pairs in
-  `effects` all share that column.
+- With many rows and strong effects a few neighbours of the true columns can come in, because no shape fits exactly: 0.6 a table on six
+  tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
 - An integer target with three or more values is a measurement, not classes.
-- Cost with 100 to 3,000 columns: 1 to 5 s up to 50,000 rows, 17 s for 200,000 x 300. Memory grows with the square of the columns, about 4 GB
-  for 10,000. The same seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
+- Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300. Memory: 5 GB for 10,000
+  columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
 
 ## Combine answers instead of averaging them
 

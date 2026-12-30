@@ -16,6 +16,9 @@ Another kind of processor rounds differently, and long random searches then drif
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
+import numba
 import numpy as np
 import scipy.sparse as sp
 from threadpoolctl import threadpool_limits
@@ -486,7 +489,7 @@ def _factors(u, v, lam, half, rf, rho, gain, fac):
         fac[k] = one - rho[k] + rho[k] * np.sqrt(lam[k] / v[k]) * e
 
 
-@njit_optional_cache(fastmath=True)
+@njit_optional_cache(fastmath=True, nogil=True)
 def _gibbs(
     G,
     z0,
@@ -904,9 +907,13 @@ def _differences(G, live, votes):
     )
 
 
-def _draw(G, z0, yy, neff, D, V, sweeps, seed):
-    G = G.copy()  # scaled differences of near-copies magnify rounding: a little noise in every column keeps them safe
+def _blur(G):
+    """Scaled differences of near-copies magnify rounding: a little noise in every column keeps them safe."""
     G[np.diag_indices(len(G))] += BLUR
+    return G
+
+
+def _draw(G, z0, yy, neff, D, V, sweeps, seed):
     lognum = D["lognum"].copy()
     lognum[4] = np.log(max(len(V["i"]), 2))
     return _gibbs(
@@ -950,7 +957,7 @@ def _linear(Z, y, noise, neff, seed, sweeps=60):
     n = max(neff - noise.lost, 0.1 * neff)
     votes = _votes(G, live)
     V = _differences(G, live, votes)
-    o = _draw(G, _cross(A, v), v @ v, n, _plain(len(live), live, votes), V, sweeps, seed)
+    o = _draw(_blur(G.copy()), _cross(A, v), v @ v, n, _plain(len(live), live, votes), V, sweeps, seed)
     return dict(
         A=A,
         G=G,
@@ -1280,7 +1287,7 @@ def _dictionary(M, cs, pk):
         cs=cs,
         pk=pk,
         vote=np.concatenate([v, v[cs], two, two]),
-        G=G,
+        G=_blur(G),
         start=start,
         size=size,
         kind=kind,
@@ -1292,18 +1299,22 @@ def _dictionary(M, cs, pk):
     )
 
 
-def _sample(M, D, y, sweeps, seed):
-    """Draw models over the dictionary and average: size and chance by column (line, curve), pair and difference."""
+def _sample(M, D, y, sweeps, seeds):
+    """Draw models over the dictionary, once per seed: size and chance by column (line, curve), pair and difference."""
     A, P, p, cs, nq = M["A"], D["P"], M["p"], D["cs"], len(D["pk"])
-    imp, pip, coef, cimp, cpip = _draw(
-        D["G"], np.concatenate([_cross(A, y), _cross(P, y)]), y @ y, M["neff"], D, M["V"], sweeps, seed
-    )
-    out = dict(cs=cs, pk=D["pk"], coef=coef, fitted=A @ coef[:p].astype(F) + P @ coef[p:].astype(F))
-    for name, v, c in (("size", imp, cimp), ("prob", pip, cpip)):
-        curve = np.zeros(p)
-        curve[cs] = v[p : p + len(cs)]
-        out[name] = v[:p], curve, v[p + len(cs) :].reshape(2, nq).sum(0), c
-    return out
+    z0, yy = np.concatenate([_cross(A, y), _cross(P, y)]), y @ y
+
+    def one(seed):
+        imp, pip, coef, cimp, cpip = _draw(D["G"], z0, yy, M["neff"], D, M["V"], sweeps, seed)
+        out = dict(coef=coef)
+        for name, v, c in (("size", imp, cimp), ("prob", pip, cpip)):
+            curve = np.zeros(p)
+            curve[cs] = v[p : p + len(cs)]
+            out[name] = v[:p], curve, v[p + len(cs) :].reshape(2, nq).sum(0), c
+        return out
+
+    with ThreadPoolExecutor(min(len(seeds), numba.config.NUMBA_NUM_THREADS)) as pool:  # each repeat has its own numbers
+        return list(pool.map(one, seeds))
 
 
 def _tame(r):
@@ -1326,17 +1337,17 @@ def _tame(r):
     return out
 
 
-def _strong(M, D, o, y):
+def _strong(M, D, sizes, left):
     """Columns with an effect so strong that the little a shape or a pair may miss of it would be seen."""
-    line, curve, pair, diff = o["size"]
-    size, left = line + curve, y - o["fitted"]
+    line, curve, pair, diff = sizes
+    size = line + curve
     for q, v in ((D["pk"], pair), (np.column_stack([M["V"]["i"], M["V"]["j"]]), diff)):
         np.add.at(size, q[:, 0], v)
         np.add.at(size, q[:, 1], v)
     return M["neff"] * size > STRONG * (left @ left)
 
 
-def _missed(M, D, o, y):
+def _missed(M, D, coef, y):
     """What the strong columns explain beyond their shapes and pairs, by boosted trees judged on rows held out. Given
     many rows, look-alike columns would otherwise be taken in to mend the shapes of strong effects."""
     from sklearn.ensemble import HistGradientBoostingRegressor
@@ -1345,10 +1356,10 @@ def _missed(M, D, o, y):
     if not strong.any():
         return 0
     unit = np.concatenate([strong, strong[D["cs"]], np.zeros(len(pk), bool), strong[pk[:, 0]] & strong[pk[:, 1]]])
-    use = np.zeros(len(o["coef"]), bool)
+    use = np.zeros(len(coef), bool)
     for q in np.flatnonzero(unit):
         use[D["start"][q] : D["start"][q] + D["size"][q]] = True
-    coef = o["coef"] * use
+    coef = coef * use
     left = y - M["A"] @ coef[:p].astype(F) - D["P"] @ coef[p:].astype(F)
     X = M["Z"].copy()
     X[:, M["far"]] += M["tail"]
@@ -1373,12 +1384,11 @@ def _finish(M, seed):
     y, V, target, fitted, o = M["y"], M["V"], M["target"], M["fitted"], None
     for look in range(LOOKS):
         D = _dictionary(M, *_shortlist(M, y - fitted, o))
-        o = _sample(M, D, y, 60, seed + 20 + look)
-        fitted = o["fitted"]
-        M["strong"] = _strong(M, D, o, y)
+        o = _sample(M, D, y, 60, [seed + 20 + look])[0] | dict(cs=D["cs"], pk=D["pk"])
+        fitted = M["A"] @ o["coef"][: M["p"]].astype(F) + D["P"] @ o["coef"][M["p"] :].astype(F)
+        M["strong"] = _strong(M, D, o["size"], y - fitted)
         y = (target.given(fitted / M["sw"] * M["scale"], M["center"]) / M["scale"] * M["sw"]).astype(F)
-    y = y - _missed(M, D, o, y)
-    runs = [_sample(M, D, y, SWEEPS, seed + 1000 * k) for k in range(CHAINS)]
+    runs = _sample(M, D, y - _missed(M, D, o["coef"], y), SWEEPS, [seed + 1000 * k for k in range(CHAINS)])
     o = {k: [np.mean([r[k][q] for r in runs], axis=0) for q in range(4)] for k in ("size", "prob")}
     line, curve, pair, diff = o["prob"]
     big = np.argsort(-o["size"][3])[:600]

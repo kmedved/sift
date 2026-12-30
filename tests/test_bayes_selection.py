@@ -94,6 +94,20 @@ def test_one_series_without_groups():
     assert len(select_bayes(X, y)) > 3
 
 
+def test_many_rows_bring_no_look_alikes_in():
+    # what the shapes miss of a wave is significant here, and correlated columns could mend it
+    rng = np.random.default_rng(1)
+    X = rng.standard_t(5, size=(40_000, 2)) @ rng.normal(size=(2, 8)) + rng.normal(size=(40_000, 8))
+    X = np.column_stack([X, X[:, 0] + X[:, 1]])  # the last one repeats two others exactly
+    y = np.sin(X[:, 0]) + X[:, 1] / 2 + 0.5 * rng.normal(size=len(X))
+    assert {"x0", "x1"} <= {*select_bayes(X, y)} <= {"x0", "x1", "x8"}
+
+
+def test_target_without_noise():
+    X = np.random.default_rng(0).normal(size=(200, 8))
+    assert {*select_bayes(X, X[:, 0] + 2 * X[:, 1])} == {"x0", "x1"}
+
+
 def test_nothing_to_find(table):
     X, _ = table
     assert select_bayes(X, np.random.default_rng(4).normal(size=N)) == []

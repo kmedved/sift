@@ -76,7 +76,7 @@ def select_bayes(
     ``ranking_`` or use ``select_cefsplus``.
 
     Only the average of ``y`` is modelled, not its spread. Memory grows with the square of the number of columns, about
-    4 GB for 10,000.
+    5 GB for 10,000.
 
     Examples
     --------

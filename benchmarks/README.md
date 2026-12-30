@@ -304,6 +304,13 @@ tested. `select_bayes` is the version in the package, run afterwards: it also ta
 account, a gap that the test had shown on 16 tests, and it rounds weights as the other selectors do. Nothing else moved. The sidecar has the
 marks, the hashes and the meaning of the columns. The tables and the generator are not in this repository.
 
+`results/select_bayes_blind_2_2026-12-30.csv` is a second test by another author: 412 tests on 14 other tables, 133 of them with 20,000 to
+38,400 rows. It was made to check a fix: on long tables with strong effects, `select_bayes` took correlated columns in to mend what its
+shapes miss. `select_bayes_before_fix` is the version without it. Both meet the five marks of the first test. The sixth mark, fewer false
+columns than before the fix on the long tests, was missed (4.7% against 4.4%), because the author's long tests have no effects strong enough
+to show the problem. `results/select_bayes_long_tables_2026-12-30.csv` has such effects on the same tables, planted afterwards with our own
+generator: 0.6 instead of 4.0 false columns a table, 99% instead of 88% of the true ones found.
+
 ## Output Schema
 
 Aggregated output is a JSON object:
