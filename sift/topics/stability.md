@@ -116,13 +116,13 @@ trimmed = BorutaSelector(max_iter=30, max_features=3).fit(X, y).transform(X)
 - `cat_encoding="target_cv"`, `"ordinal"` and `"frequency"` work; `onehot` does not.
 - Cost: `max_iter` forests on twice the columns. Screen thousands of columns first.
 
-## select_bayes: what the target depends on (experimental)
+## select_bayes: what the target depends on
 
 One search samples many models built from straight lines, curves (U-shapes, thresholds), pairs that act together, and differences of close
 columns, and keeps the columns with a role in more than half of them. There is no count and nothing to tune.
 
 ```python
-from sift.experimental import select_bayes
+from sift import select_bayes
 
 shaped = X["x0"] + X["x1"] ** 2 + 1.5 * X["x2"] * X["x3"] + rng.normal(size=n)
 found = select_bayes(X.drop(columns="copy"), shaped, return_result=True)
@@ -140,7 +140,13 @@ Quality of the ranking in the first / second test: 1 has all true columns on top
 | Curves, pairs, rules | 0.77 / 0.77 | 0.27 / 0.59 | 0.25 / 0.56 | 0.63 / 0.48 |
 | False share of the chosen columns | 12% / 9% | 64% / 60% | 37% / 25% | |
 
-- **Use it to learn which columns matter, not to predict better.** On real outcomes its order predicted slightly worse than CEFS+.
+The noise of weighted and grouped rows was corrected after these tests; a rerun gives the same quality. On 164 new tests with weights
+that tell the precision, it finds 40% more of the true columns than the version tested, with 14% false choices.
+
+- **Use it to learn which columns matter, not to predict better.** On real outcomes its order predicted slightly worse than CEFS+. On three
+  panels of basketball players its set did better for other players of the same years. It cannot tell which effects will last: for later
+  years, compare (`models`).
+- **Weights** may say how precise a row is (attempts, minutes) or only how much it matters to you (recent rows). The data tell which.
 - **Near-copies split the chance.** On 160 rows with 10,000 columns that largely repeat each other it chose 1 to 4, not even the first of
   its own ranking, and they predicted badly; its first 20 did well. When the set looks too short, read `ranking_`.
 - `relevance` is the chance under this model, not an error rate. For a claim at `q` use `select_fdr` (`knockoffs`).
@@ -151,7 +157,8 @@ Quality of the ranking in the first / second test: 1 has all true columns on top
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
 - An integer target with three or more values is a measurement, not classes.
 - Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300. Memory: 5 GB for 10,000
-  columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
+  columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same
+  seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
 
 ## Combine answers instead of averaging them
 
@@ -164,6 +171,5 @@ Voting over methods is not a guarantee of anything: they see the same rows and m
 ```names
 sift: StabilitySelector StabilitySelector.get_feature_info StabilitySelector.set_threshold StabilitySelector.tune_threshold
 sift: StabilitySelector.get_coef_stability stability_regression stability_classif Stabilized
-sift: select_boruta BorutaSelector BorutaResult BorutaResult.get_feature_ranking select_boruta_shap
-sift.experimental: select_bayes
+sift: select_boruta BorutaSelector BorutaResult BorutaResult.get_feature_ranking select_boruta_shap select_bayes
 ```

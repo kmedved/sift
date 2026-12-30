@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         select_k_xfit_objective,
         xfit_objective_curves,
     )
+    from sift.selection.bayes import select_bayes
     from sift.selection.compare import CompareResult, compare
     from sift.selection.model_selector import ModelSelector
     from sift.selection.path_eval import FeaturePathEvaluationResult, evaluate_feature_path
@@ -92,6 +93,7 @@ _HOME = {
         " select_k_forward_stop",
         "sift.selection.auto_k_xfit": "gaussian_cv_curves select_k_gaussian_cv select_k_xfit_objective"
         " xfit_objective_curves",
+        "sift.selection.bayes": "select_bayes",
         "sift.selection.compare": "CompareResult compare",
         "sift.selection.model_selector": "ModelSelector",
         "sift.selection.path_eval": "FeaturePathEvaluationResult evaluate_feature_path",
@@ -131,6 +133,7 @@ __all__ = [
     "build_cache",
     "KnockoffSelectionResult",
     "sample_knockoffs",
+    "select_bayes",
     "select_cached",
     "select_cefsplus",
     "select_cefsplus_binary",

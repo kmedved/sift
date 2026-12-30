@@ -311,6 +311,13 @@ columns than before the fix on the long tests, was missed (4.7% against 4.4%), b
 to show the problem. `results/select_bayes_long_tables_2026-12-30.csv` has such effects on the same tables, planted afterwards with our own
 generator: 0.6 instead of 4.0 false columns a table, 99% instead of 88% of the true ones found.
 
+Use on panels of basketball players then showed three errors in the noise model, all with `groups` or weights: the level of the target and
+the length of an entity's history leaked into the shapes; weights that tell the precision were counted as if they wasted rows; and short
+histories with uneven weights looked like noise that lingers. `results/select_bayes_weights_2026-12-30.csv` compares the version with and
+without the correction on new effects in the tables of the second test: with weights, 2.17 instead of 1.54 of 4.86 true columns are found,
+and 0.37 instead of 0.13 false ones chosen; without weights almost nothing changes. `results/select_bayes_regression_2026-12-30.csv` has both blind
+tests again with the corrected version. These are checks, not blind results: scores are level (+0.002 and 0.000 on the tests that changed).
+
 ## Output Schema
 
 Aggregated output is a JSON object:

@@ -22,7 +22,7 @@ and where things are. It does not ship in the wheel.
 - Say exactly what knockoffs promise. `select_fdr` reports approximate plug-in validity unless the true distribution of the features is
   known; `fdr_control` in the metadata is the authority, and majority votes promise nothing.
 - Invalid input raises a `ValueError` that says what to do instead, before anything expensive is computed.
-- Column names and order of result tables are public. So are the 67 names in `sift.__all__` and the 50 stored fields of `AutoKConfig`.
+- Column names and order of result tables are public. So are the 68 names in `sift.__all__` and the 50 stored fields of `AutoKConfig`.
 - Releases are GitHub Releases with the checked wheel and sdist. **Never publish to PyPI.** The tag is `v` plus `sift.__version__`.
 
 ## Contracts

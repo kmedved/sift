@@ -36,7 +36,7 @@ rebuild the feature, and do not install into a shared runtime.
 | CEFS+ for three or more classes | The class dummies but one as 2-D `y` in `select_cefsplus` (`filters`) |
 | Selection for counts, quantiles or survival | `catboost_select(loss_function=, eval_metric=)` (`models`); for counts and quantiles also `ModelSelector` or Boruta with such a model |
 | A relevance score of your own (SHAP, distance correlation, a prior) | `mrmr_select(values, score, k)` (`caches`) |
-| Bayesian variable selection, spike and slab, inclusion probabilities, a search for interactions | `sift.experimental.select_bayes` |
+| Bayesian variable selection, spike and slab, inclusion probabilities, a search for interactions | `select_bayes` |
 | BIC, elbow, permutation gap, changepoint, posterior over the count | `AutoKConfig(k_method=...)` |
 | RFECV, sequential or nested selection with any estimator | `ModelSelector(nested=True)` |
 | Bootstrap votes around any selector | `Stabilized(selector)` |
@@ -69,7 +69,7 @@ rapmkit; team or player ratings from game results in ratingkit.
 | Players over time (panel, longitudinal, backtest) | `groups=`, `time=`, `within=` | `panels` |
 | Categories, missing values, weights | `cat_encoding=`, `sample_weight=` | `data-types` |
 | Reproducible or all-relevant set (robustness, noise removal) | `StabilitySelector`, `Stabilized`, `select_boruta` | `stability` |
-| Which columns matter, curves and pairs included, with few false picks | `sift.experimental.select_bayes` | `stability` |
+| Which columns matter, curves and pairs included, with few false picks | `select_bayes` | `stability` |
 | Which recipe predicts best (ablation, benchmark) | `compare` | `models` |
 | Selection by a given model; explain a fitted model | `ModelSelector`, `catboost_select`, `permutation_importance` | `models` |
 | Too many rows to train on (downsampling) | `sample_rows` | `sampling` |

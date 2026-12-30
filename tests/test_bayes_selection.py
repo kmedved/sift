@@ -1,4 +1,4 @@
-"""``sift.experimental.select_bayes``: what it finds, what it leaves out, and what it refuses."""
+"""``select_bayes``: what it finds, what it leaves out, and what it refuses."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 from scipy import sparse
 
-from sift import as_result
-from sift.experimental import select_bayes
+from sift import as_result, select_bayes
+from sift.estimators.spike_slab import _judge
 
 N = 600
 
@@ -63,6 +63,14 @@ def test_weights(table):
     assert chosen == select_bayes(X[200:], y[200:], sample_weight=8 * weights[200:])
 
 
+def test_weights_can_tell_how_precise_rows_are():
+    rng, weights = np.random.default_rng(4), np.where(np.arange(1500) % 5 == 0, 25.0, 1.0)
+    X, noise = pd.DataFrame(rng.normal(size=(1500, 10))).add_prefix("c"), rng.normal(size=1500)
+    precise = 0.06 * X["c0"] - 0.06 * X["c1"] + noise / np.sqrt(weights)
+    assert {*select_bayes(X, precise, sample_weight=weights)} == {"c0", "c1"}
+    assert select_bayes(X, 0.06 * X["c0"] + noise, sample_weight=weights) == []  # here they tell nothing
+
+
 def test_missing_constant_and_far_from_zero_columns(table):
     X, y = table
     holes = X.mask(np.random.default_rng(1).random(X.shape) < 0.05).assign(one=1.0, none=np.nan)
@@ -79,6 +87,28 @@ def test_columns_of_entities_are_judged_by_the_number_of_entities():
     y = X["form"] + 2 * rng.normal(size=30)[player] + rng.normal(size=N)
     assert select_bayes(X, y, groups="player", time="day") == ["form"]
     assert len(select_bayes(X.drop(columns=["player", "day"]), y)) > 3  # what goes wrong without them
+
+
+def test_level_of_the_target_and_length_of_entities_do_not_matter():
+    rng = np.random.default_rng(0)
+    size = rng.integers(3, 120, 60)
+    player, game = np.repeat(np.arange(60), size), np.concatenate([np.arange(k) for k in size])
+    X = pd.DataFrame(rng.normal(size=(len(game), 6))).add_prefix("c")
+    X["games"], X["rare"] = game.astype(float), (rng.random(len(game)) < 0.02) * 1.0
+    y = 0.4 * X["c0"] + 0.7 * rng.normal(size=60)[player] + rng.normal(size=len(game))
+    for level in (0, 20):
+        assert select_bayes(X, y + level, groups=player, time=game) == ["c0"]
+
+
+def test_short_entities_with_uneven_weights_do_not_look_like_lingering_noise():
+    rng = np.random.default_rng(0)
+    size = rng.integers(2, 9, 300)
+    player, weights = np.repeat(np.arange(300), size), np.exp(rng.normal(0, 1.3, size.sum()))
+    weights /= weights.sum()
+    spread = 1 / weights / len(weights)
+    y = 0.5 * rng.normal(size=300)[player] + rng.normal(size=len(weights)) * np.sqrt(spread)
+    follows = np.r_[False, player[1:] == player[:-1]]
+    assert _judge(y, [player], follows, weights, spread).linger == 0
 
 
 def test_one_series_without_groups():

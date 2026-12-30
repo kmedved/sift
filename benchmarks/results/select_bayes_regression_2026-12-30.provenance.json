@@ -1,0 +1,81 @@
+{
+ "date": "2026-12-30",
+ "csv_sha256": "6b447037358644457f3c7ad03940f7c986168cc28d00eb8d2ba02039929d2a7a",
+ "machine": "Mac Studio (arm64), one thread per fit",
+ "engine_sha256": {
+  "select_bayes": "cca40cd5e7abe4dba5cc77fafdfb645c9892f6fc568ca0510faeb814d57292b3",
+  "select_bayes_before": "commit d1f8083"
+ },
+ "what": "Both blind tests again, with the version in the package after the noise model was corrected. A check that nothing got worse, not a blind result: both tests had been used up. before: the version that ran the second blind test.",
+ "generator": "sift-autoresearch/sift_ar/port_check.py, blind2_check.py",
+ "columns": {
+  "score": "quality of the ranking as each test scores it; empty for tests without true columns",
+  "false_share": "false share of the selected columns; for decoy tests the share of shuffled ones"
+ },
+ "means": {
+  "test 1, additive": {
+   "score_before": 0.736,
+   "score": 0.739,
+   "false_share_before": 0.143,
+   "false_share": 0.151,
+   "picked_before": 3.08,
+   "picked": 3.191
+  },
+  "test 1, decoy": {
+   "score_before": NaN,
+   "score": NaN,
+   "false_share_before": 0.064,
+   "false_share": 0.059,
+   "picked_before": 17.66,
+   "picked": 17.76
+  },
+  "test 1, nothing": {
+   "score_before": NaN,
+   "score": NaN,
+   "false_share_before": 0.0,
+   "false_share": 0.0,
+   "picked_before": 0.0,
+   "picked": 0.0
+  },
+  "test 1, other": {
+   "score_before": 0.774,
+   "score": 0.772,
+   "false_share_before": 0.094,
+   "false_share": 0.091,
+   "picked_before": 3.796,
+   "picked": 3.827
+  },
+  "test 2, additive": {
+   "score_before": 0.591,
+   "score": 0.589,
+   "false_share_before": 0.087,
+   "false_share": 0.111,
+   "picked_before": 1.97,
+   "picked": 2.108
+  },
+  "test 2, decoy": {
+   "score_before": NaN,
+   "score": NaN,
+   "false_share_before": 0.038,
+   "false_share": 0.036,
+   "picked_before": 21.0,
+   "picked": 20.98
+  },
+  "test 2, nothing": {
+   "score_before": NaN,
+   "score": NaN,
+   "false_share_before": 0.033,
+   "false_share": 0.033,
+   "picked_before": 0.067,
+   "picked": 0.067
+  },
+  "test 2, other": {
+   "score_before": 0.786,
+   "score": 0.787,
+   "false_share_before": 0.089,
+   "false_share": 0.086,
+   "picked_before": 3.602,
+   "picked": 3.596
+  }
+ }
+}

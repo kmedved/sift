@@ -30,8 +30,7 @@ from sklearn.preprocessing import OrdinalEncoder
 
 import sift
 from sift import __main__ as cli
-from sift import AutoKConfig
-from sift.experimental import select_bayes
+from sift import AutoKConfig, select_bayes
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXTS = {"map": cli.read_map(), **cli.read_topics()}

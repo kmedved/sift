@@ -1,4 +1,4 @@
-"""Which columns have a role in a target: a Bayesian search over lines, curves, pairs and differences (experimental)."""
+"""Which columns have a role in a target: a Bayesian search over lines, curves, pairs and differences."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def select_bayes(
     random_state: int = 0,
     return_result: bool = False,
 ) -> list[Any] | FilterSelectionResult:
-    """Find the columns that have a role in a target (Bayesian variable selection, spike and slab; experimental).
+    """Find the columns that have a role in a target (Bayesian variable selection, spike and slab).
 
     One search over straight lines, curves such as U-shapes and thresholds, pairs of columns that act together, and
     differences of close columns. It samples many models of the average of ``y``, and keeps the columns with a role in
@@ -45,7 +45,8 @@ def select_bayes(
         Time of each row, or the name of a column of ``X``. Rows at one time may share noise, and noise may linger from
         one row of an entity to the next; without ``groups`` and with mostly distinct times all rows are one series.
     sample_weight : array-like of shape (n_samples,), optional
-        How much each row tells, up to a common factor.
+        How much each row counts, up to a common factor: how precise it is (minutes played, attempts, 1 / variance), or
+        only how much it matters to you (recent rows). The data tell which: precise rows are then worth more evidence.
     random_state : int, default 0
         Seed of the search. The same seed and data give the same answer on the same kind of machine. Between kinds of
         processor (Apple and Intel, for example) answers differ about as much as between two seeds.
@@ -82,7 +83,7 @@ def select_bayes(
     --------
     >>> import numpy as np
     >>> import pandas as pd
-    >>> from sift.experimental import select_bayes
+    >>> from sift import select_bayes
     >>> rng = np.random.default_rng(1)
     >>> X = pd.DataFrame(rng.normal(size=(600, 8)), columns=list("abcdefgh"))
     >>> y = X["a"] + X["b"] ** 2 + X["c"] * X["d"] + rng.normal(size=600)

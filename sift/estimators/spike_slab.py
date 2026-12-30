@@ -188,7 +188,7 @@ def _cross(A, B):
 class Noise:
     """Row weights and the noise that rows share. Calling it filters the target and every function alike: first the part
     of the noise that lingers from one row of an entity to the next, then, for each label (entity, time), the share of
-    every level's average that is put down to shocks, then the overall average."""
+    every level's average that is put down to shocks, then the overall level."""
 
     def __init__(self, w, codes=(), shares=(), linger=0.0, follows=None, least=0.0):
         self.w, self.maps, self.least = w, [], least  # least: fewest rows (by weight) a shape may rest on
@@ -200,8 +200,13 @@ class Noise:
         for u, s in zip(codes, shares):
             S = sp.csr_matrix((np.ones(len(w), F), (u, np.arange(len(w)))), shape=(len(s), len(w)))
             self.maps.append((S.multiply(w).tocsr().astype(F), S.T.tocsr(), np.maximum(S @ w, 1e-12), s))
+        self.level = None  # what the filter makes of a constant: it tells how many rows an entity has
+        if self.maps or linger:
+            one = self.filtered(np.ones(len(w)))
+            if w @ (one * one) > 1e-6:
+                self.level = (one / np.sqrt(w @ (one * one))).astype(F)
 
-    def filtered(self, f):
+    def lingering(self, f):
         if not self.linger:
             return f
         k = np.where(self.follows, self.linger, 0).astype(F)
@@ -212,16 +217,21 @@ class Noise:
         g[1:] -= k[1:] * f[:-1]
         return g
 
-    def __call__(self, f):
-        f = self.filtered(f)
+    def filtered(self, f):
+        f = self.lingering(f)
         for Sw, St, tot, s in self.maps:
             k = (s / tot).astype(F)
             f = f - St @ ((Sw @ f) * (k if f.ndim == 1 else k[:, None])).astype(F)
-        return f - self.w @ f
+        return f
+
+    def __call__(self, f):
+        if self.maps or self.linger:
+            f = self.filtered(f - self.w @ f)
+        return self.centred(f)
 
     def back(self, v):
         """Transpose of the filter: v times any filtered function is back(v) times the function itself."""
-        v = v - self.w * v.sum()
+        v = v - self.w * (v.sum() if self.level is None else self.level * (self.level @ v))
         for Sw, St, tot, s in reversed(self.maps):
             v = v - Sw.T @ ((St.T @ v) * (s / tot).astype(F))
         if self.linger:
@@ -232,7 +242,11 @@ class Noise:
         return v.astype(F)
 
     def centred(self, f):
-        return f - self.w @ f
+        """A filtered function without the overall level."""
+        if self.level is None:
+            return f - self.w @ f
+        m = (self.w * self.level) @ f
+        return f - (self.level * m if f.ndim == 1 else self.level[:, None] * m)
 
     def undo(self, f):
         """The function (up to a constant) that the filter turns into f."""
@@ -241,7 +255,7 @@ class Noise:
             f = f + St @ ((Sw @ f) / tot * s / (1 - s))
         if self.linger:
             f = _carry(np.asarray(f, dtype=np.float64), self.follows, self.linger)
-        return self.centred(f)
+        return f - self.w @ f
 
 
 @njit_optional_cache("f8[::1](f8[::1], b1[::1], f8)")
@@ -252,27 +266,38 @@ def _carry(f, follows, k):
     return g
 
 
-def _judge(r, codes, follows, w):
+def _hidden(w, spread, follows):
+    """How much of the likeness of neighbouring rows is hidden when the average of their entity is taken out: noise that
+    does not linger then looks as if it turned around, the more so the shorter the entity."""
+    u, w = np.cumsum(~follows) - 1, w.astype(np.float64)
+    tot = np.bincount(u, w)
+    a, q = w * spread / tot[u], (np.bincount(u, w * w * spread) / tot**2)[u]
+    var, i = (spread - 2 * a + q) / spread, np.flatnonzero(follows)
+    both = (a[i] + a[i - 1] - q[i]) / np.sqrt(spread[i] * spread[i - 1])
+    b = float(both.sum() / np.sqrt(max(var[i].sum() * var[i - 1].sum(), 1e-12)))
+    return b / (1 + b)
+
+
+def _judge(r, codes, follows, w, spread):
     """The noise model that fits residuals r: how much lingers from row to row within an entity, and how much of each
-    level's average is shared (random-effects estimate)."""
+    level's average is shared (random-effects estimate). spread: the noise variance of every row, 1 on average."""
     n = len(r)
     full = Noise(w, codes, [np.ones(u.max() + 1) for u in codes])
     lost = sum(u.max() for u in codes)
     linger = 0.0
     if follows is not None:
-        e = full(r)
-        now, before = e[1:][follows[1:]], e[:-1][follows[1:]]
-        k = float(now @ before / max(np.sqrt((now @ now) * (before @ before)), 1e-12))
-        k += (1 + 3 * k) * (n - follows.sum()) / n  # taking an entity's average out hides some of it
-        if k > max(0.05, 4 / np.sqrt(len(now))):
+        e, i = full(r) / np.sqrt(spread), np.flatnonzero(follows)
+        k = float(e[i] @ e[i - 1] / max(np.sqrt((e[i] @ e[i]) * (e[i - 1] @ e[i - 1])), 1e-12))
+        k += (1 + 3 * k) * _hidden(w, spread, follows)
+        if k > max(0.05, 4 / np.sqrt(len(i))):
             linger = min(k, 0.97)
-    r = Noise(w, linger=linger, follows=follows).filtered(r)
+    r = Noise(w, linger=linger, follows=follows).lingering(r)
     ve = float(n * (w @ full(r) ** 2) / max(n - lost, 1))
     shares = []
     for u in codes:
         tot = np.bincount(u, w)
         cnt = tot**2 / np.maximum(
-            np.bincount(u, np.square(w, dtype=np.float64)), 1e-30
+            np.bincount(u, np.square(w, dtype=np.float64) * spread), 1e-30
         )  # rows a level is worth: uneven weights make averages noisier
         mean = np.bincount(u, w * r) / np.maximum(tot, 1e-12) - w @ r
         va = max(0.0, tot @ mean**2 - ve * (tot / cnt).sum())
@@ -971,7 +996,7 @@ def _linear(Z, y, noise, neff, seed, sweeps=60):
     )
 
 
-def _shared_noise(Z, y, w, neff, codes, follows, seed):
+def _shared_noise(Z, y, w, spread, neff, codes, follows, seed):
     """Rows of one entity (or time stamp) can share noise, which makes useless columns look useful; but real columns can
     also differ mostly between entities. So fit twice, from "all shared" and from "none shared", re-judge the noise from
     what each fit leaves over, and keep the version that explains the target better for its size."""
@@ -980,7 +1005,7 @@ def _shared_noise(Z, y, w, neff, codes, follows, seed):
         T = Noise(w, codes, [np.full(u.max() + 1, start) for u in codes])
         for _ in range(2):
             o = _linear(Z, T(y), T, neff, seed)
-            T = _judge(y - o["fitted"], codes, follows, w)
+            T = _judge(y - o["fitted"], codes, follows, w, spread)
         e = T(y - o["fitted"])
         fit = (
             T.volume
@@ -1008,7 +1033,7 @@ class Target:
 
     def __init__(self, y, w):
         self.many = len(np.unique(y)) > 2  # otherwise a yes/no target
-        self.y, self.w = y, w
+        self.y, self.w, self.sure = y, w, None
         if self.many:
             mid = np.median(y)
             c = FIRST_CLIP * 1.4826 * np.median(np.abs(y - mid))
@@ -1028,7 +1053,8 @@ class Target:
     def given(self, f, noise):
         """f: what is explained so far, after the noise model."""
         if self.many:  # shared shocks go first: bent by the taming, they could no longer be subtracted
-            return noise.centred(f + _tame(noise(self.y) - f))
+            r = noise(self.y) - f
+            return noise.centred(f + (_tame(r) if self.sure is None else _tame(r * self.sure) / self.sure))
         f = noise.undo(f)
         for _ in range(3):  # the constant that makes the average right
             p = 1 / (1 + np.exp(-np.clip(f, -8, 8)))
@@ -1056,14 +1082,23 @@ def _build(X, y, w, groups, time, seed):
     Z, far, tail = _prep(X, w.astype(F))
     target, codes = Target(y, w), _codes((groups, time))
     w = w.astype(F)
-    y = target.first
-    noise = _shared_noise(Z, y, w, neff, codes, follows, seed + 1) if codes or follows is not None else Noise(w)
-    rare = 0.5 if target.many else min(target.mu, 1 - target.mu)
-    y = noise(y)
-    pilot = _linear(Z, y, noise, neff, seed + 2)
+
+    def begin(spread, neff):
+        noise = Noise(w)
+        if codes or follows is not None:
+            noise = _shared_noise(Z, target.first, w, spread, neff, codes, follows, seed + 1)
+        return noise, _linear(Z, noise(target.first), noise, neff, seed + 2)
+
+    noise, pilot = begin(np.ones(n), neff)
+    if target.many and w.max() > 1.001 * w.min():
+        spread = _variances(noise(target.y) - noise(pilot["fitted"]), w.astype(np.float64))
+        neff = float(1 / (np.square(w, dtype=np.float64) @ spread))  # all rows if the noise follows the weights
+        target.sure = 1 / np.sqrt(spread)
+        noise, pilot = begin(spread, neff)
     if target.many:
         y = target.given(noise(pilot["fitted"]), noise)
     else:
+        rare = min(target.mu, 1 - target.mu)
         w2, y = target.logit(pilot["fitted"], w)
         w = w2.astype(F)
         noise = Noise(w, codes, [m[3] for m in noise.maps], noise.linger, follows, COVER / rare)
@@ -1194,10 +1229,12 @@ def _shortlist(M, r, old):
             t = _lbf_terms(neff * (M["A"].T @ (M["y"] / np.sqrt(M["y"] @ M["y"]))) ** 2, size)
             order = live[np.argsort(-np.maximum(np.maximum(rough, t), 50 * M["line"])[live])]
             keep = _representatives(M["C"], order, 0.97)[:SCANNED]
-            M["L"] = _orth(
-                (_legendre(M["x"][keep].T, 2) + [np.clip(M["Z"][:, keep], -4, 4)])[:FUNCS], w, center=M["center"]
-            )
-            M["scan"] = PairScan(M["L"], sw, keep, M["C"])
+            center = M["center"]
+            funcs = (_legendre(M["x"][keep].T, 2) + [np.clip(M["Z"][:, keep], -4, 4)])[:FUNCS]
+            M["L"] = after = _orth(funcs, w, center=center)
+            if center.maps or center.linger:  # the products of a pair go through the noise model, not its factors
+                M["L"] = _orth(funcs, w, center=Noise(w, least=center.least))
+            M["scan"] = PairScan(after, sw, keep, M["C"])
             M["at"] = np.zeros(M["p"], np.int64)
             M["at"][keep] = np.arange(len(keep))
         scan, L = M["scan"], M["L"]
@@ -1345,6 +1382,18 @@ def _strong(M, D, sizes, left):
         np.add.at(size, q[:, 0], v)
         np.add.at(size, q[:, 1], v)
     return M["neff"] * size > STRONG * (left @ left)
+
+
+def _variances(r, w):
+    """The noise variance of every row, 1 on average (by weight), given what a first fit leaves over: a part that all
+    rows have plus a part that falls with the weight. Weights can say how precise a row is, or only how much it should
+    count; the data tell."""
+    v = w / w.mean()
+    r = np.abs(r - np.median(r))
+    tries = [a + 1 / v for a in np.r_[0, np.logspace(-3, 3, 37)]]
+    fits = [-0.5 * np.log(t).mean() - np.log(np.mean(r / np.sqrt(t)) + 1e-300) for t in tries]  # heavy tails are no surprise
+    best = tries[int(np.argmax(fits))]
+    return best / (w @ best)
 
 
 def _missed(M, D, coef, y):
