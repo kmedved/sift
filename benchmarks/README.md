@@ -323,6 +323,11 @@ that a target with one value per entity was not handled. `results/select_bayes_r
 final version: the ranking scores are the same as in the file before, and 56 of the 822 selected sets changed. On tests with planted columns
 the mean false share is 12.7% and 10.6%; it was 11.9% and 8.8% for the version that ran the second blind test.
 
+None of this had useless columns that never change within an entity, on a panel whose noise lingers. There the version of that day took most
+of them in: an entity's first row keeps more of its level than the later ones once lingering noise is filtered out, and a plain average did
+not remove that. `results/select_bayes_panels_2026-12-30.csv` compares the versions before and after the correction on made-up panels (140
+entities, noise that lingers by 0, 0.3, 0.6 and 0.9, 20 draws each).
+
 ## Output Schema
 
 Aggregated output is a JSON object:
