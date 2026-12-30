@@ -198,8 +198,9 @@ class Noise:
         if linger:
             self.volume += 0.5 * (len(w) - follows.sum()) * np.log(1 - linger**2)
         for u, s in zip(codes, shares):
-            S = sp.csr_matrix((np.ones(len(w), F), (u, np.arange(len(w)))), shape=(len(s), len(w)))
-            self.maps.append((S.multiply(w).tocsr().astype(F), S.T.tocsr(), np.maximum(S @ w, 1e-12), s))
+            one = self.shock(u)
+            S = sp.csr_matrix((one, (u, np.arange(len(w)))), shape=(len(s), len(w)))
+            self.maps.append((S.multiply(w).tocsr().astype(F), S.T.tocsr(), np.maximum(S @ (w * one), 1e-12), s))
         self.level = None  # what the filter makes of a constant: it tells how many rows an entity has
         if self.maps or linger:
             one = self.filtered(np.ones(len(w)))
@@ -216,6 +217,15 @@ class Noise:
         g = f * c
         g[1:] -= k[1:] * f[:-1]
         return g
+
+    def shock(self, u):
+        """What a shock to all rows of a level looks like after the filter for lingering noise, up to its size. The first
+        row of an entity keeps more of it than the later ones, so a plain average would not take it out."""
+        one = np.ones(len(u), F)
+        if self.linger and _stays(u, self.follows):
+            one = self.lingering(one)
+            one /= np.sqrt(self.w @ (one * one))
+        return one
 
     def filtered(self, f):
         f = self.lingering(f)
@@ -258,6 +268,11 @@ class Noise:
         return f - self.w @ f
 
 
+def _stays(u, follows):
+    """Whether every entity keeps one level of the label over all its rows."""
+    return bool((u[1:] == u[:-1])[follows[1:]].all())
+
+
 @njit_optional_cache("f8[::1](f8[::1], b1[::1], f8)")
 def _carry(f, follows, k):
     g = f.copy()
@@ -293,15 +308,22 @@ def _judge(r, codes, follows, w, spread):
         k += (1 + 3 * k) * _hidden(w, spread, follows)
         if k > max(0.05, 4 / np.sqrt(len(i))):
             linger = min(k, 0.97)
-    r = Noise(w, linger=linger, follows=follows).lingering(r)
+    if linger:  # a time shock also shows differently in the first row of an entity: a level of its own
+        codes = [u if _stays(u, follows) else np.unique(2 * u + follows, return_inverse=True)[1] for u in codes]
+        lost = sum(u.max() for u in codes)
+        full = Noise(w, codes, [np.ones(u.max() + 1) for u in codes], linger, follows)
     ve = max(float(n * (w @ full(r) ** 2) / max(n - lost, 1)), 1e-6 * whole, 1e-30)
+    if linger:
+        r = full.lingering(r - w @ r)
     shares = []
     for u in codes:
-        tot = np.bincount(u, w)
+        one = full.shock(u)
+        v = w * one
+        tot = np.bincount(u, v * one)
         cnt = tot**2 / np.maximum(
-            np.bincount(u, np.square(w, dtype=np.float64) * spread), 1e-30
+            np.bincount(u, np.square(v, dtype=np.float64) * spread), 1e-30
         )  # rows a level is worth: uneven weights make averages noisier
-        mean = np.bincount(u, w * r) / np.maximum(tot, 1e-12) - w @ r
+        mean = np.bincount(u, v * r) / np.maximum(tot, 1e-12) - v @ r
         va = max(0.0, tot @ mean**2 - ve * (tot / cnt).sum())
         shares.append(1 - np.sqrt(ve / (ve + cnt * va)))
     return Noise(w, codes, shares, linger, follows)
