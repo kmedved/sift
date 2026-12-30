@@ -1,0 +1,38 @@
+{
+ "date": "2026-12-30",
+ "csv_sha256": "6b9e139dacad84a63b8e762ab91b2d0406c1c34e7b6659d288a87a2140e90c44",
+ "machine": "Mac Studio (arm64), one thread per fit",
+ "engine_sha256": {
+  "final": "1b3be75b2fc9e037f665411c1d2464feefa300b8fa486ab0b5a17af631830d51"
+ },
+ "what": "Both blind tests again with the final version: chances counted per column in the sampler, one outcome per entity. Not a blind result: both tests had been used up. before: the version that ran the second blind test; 79d53de: that commit.",
+ "generator": "sift-autoresearch/sift_ar/port_check.py, blind2_check.py",
+ "columns": {
+  "score": "quality of the ranking as each test scores it; empty for tests without true columns",
+  "false_share": "false share of the selected columns; for decoy tests the share of shuffled ones"
+ },
+ "means": {
+  "test 1, planted columns": {
+   "score_before": 0.7549,
+   "score_79d53de": 0.7556,
+   "score": 0.7556,
+   "false_share_before": 0.1189,
+   "false_share_79d53de": 0.1211,
+   "false_share": 0.1274,
+   "picked_before": 3.4383,
+   "picked_79d53de": 3.5093,
+   "picked": 3.5556
+  },
+  "test 2, planted columns": {
+   "score_before": 0.6884,
+   "score_79d53de": 0.6882,
+   "score": 0.6882,
+   "false_share_before": 0.0882,
+   "false_share_79d53de": 0.0988,
+   "false_share": 0.106,
+   "picked_before": 2.7861,
+   "picked_79d53de": 2.8524,
+   "picked": 2.8886
+  }
+ }
+}

@@ -57,8 +57,8 @@ def main() -> None:
         raise SystemExit("installed `python -m sift` does not print its map")
     if not any(path.parent.name == "topics" for path in paths):
         raise SystemExit("wheel is missing the topic cards")
-    if len(sift.__all__) != 67 or "ImportanceResult" in sift.__all__:
-        raise SystemExit("installed wheel changed the pinned 67-name top-level surface")
+    if len(sift.__all__) != 68 or "ImportanceResult" in sift.__all__:
+        raise SystemExit("installed wheel changed the pinned 68-name top-level surface")
     if "ClassicFeatureCache" not in sift.__all__ or "build_classic_cache" not in sift.__all__:
         raise SystemExit("installed wheel is missing the classic-cache exports")
     if "Stabilized" not in sift.__all__:

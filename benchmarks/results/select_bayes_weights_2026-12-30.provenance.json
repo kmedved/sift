@@ -1,0 +1,53 @@
+{
+ "date": "2026-12-30",
+ "csv_sha256": "4e276a55edc1a3a70004736da635101d8febfb210ba26005d3d7ea0a68e69851",
+ "machine": "Mac Studio (arm64), one thread per fit",
+ "engine_sha256": {
+  "select_bayes": "cca40cd5e7abe4dba5cc77fafdfb645c9892f6fc568ca0510faeb814d57292b3",
+  "select_bayes_before": "commit d1f8083"
+ },
+ "what": "New effects and noise, drawn with the planting function of the second blind test on its tables of up to 12,000 rows; half with row weights that tell the precision of the row (or inverse variance), half without. Not a blind test: run while the correction was made.",
+ "generator": "sift-autoresearch/sift_ar/weights_check.py",
+ "columns": {
+  "test": "test of blind test 2 whose table is used",
+  "true": "true columns",
+  "found": "true columns selected, or a column with correlation 0.9 or more with them",
+  "false": "selected columns that are neither",
+  "expected_false": "sum over the selected columns of 1 - relevance",
+  "ranking": "share of the best possible credit for early true columns, before adjustment for chance"
+ },
+ "means": {
+  "no weights, select_bayes": {
+   "true": 4.567,
+   "found": 2.018,
+   "picked": 2.299,
+   "false": 0.25,
+   "expected_false": 0.457,
+   "ranking": 0.77
+  },
+  "no weights, select_bayes_before": {
+   "true": 4.567,
+   "found": 1.988,
+   "picked": 2.274,
+   "false": 0.256,
+   "expected_false": 0.458,
+   "ranking": 0.765
+  },
+  "weights, select_bayes": {
+   "true": 4.86,
+   "found": 2.171,
+   "picked": 2.616,
+   "false": 0.372,
+   "expected_false": 0.552,
+   "ranking": 0.75
+  },
+  "weights, select_bayes_before": {
+   "true": 4.86,
+   "found": 1.537,
+   "picked": 1.695,
+   "false": 0.134,
+   "expected_false": 0.392,
+   "ranking": 0.722
+  }
+ }
+}

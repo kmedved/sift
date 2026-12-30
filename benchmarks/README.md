@@ -296,6 +296,33 @@ hard release gates:
 | relevance | 50,000 | 2,000 | 11 | 14.748 | 0.302 | 0.279 | 5.915 | 0.912 | 22.243 |
 | cefsplus | 50,000 | 2,000 | 1 | 14.752 | 0.295 | 0.000 | 0.783 | 0.136 | 15.965 |
 
+## Recorded blind test of `select_bayes`
+
+`results/select_bayes_blind_2026-12-30.csv` has one row per test and method: 410 tests on 18 public tables, written by an agent that had seen
+neither the method nor its practice tests. The five pass marks were fixed before the run; all were met. `finder` is the version that was
+tested. `select_bayes` is the version in the package, run afterwards: it also takes noise that lingers in a series without `groups` into
+account, a gap that the test had shown on 16 tests, and it rounds weights as the other selectors do. Nothing else moved. The sidecar has the
+marks, the hashes and the meaning of the columns. The tables and the generator are not in this repository.
+
+`results/select_bayes_blind_2_2026-12-30.csv` is a second test by another author: 412 tests on 14 other tables, 133 of them with 20,000 to
+38,400 rows. It was made to check a fix: on long tables with strong effects, `select_bayes` took correlated columns in to mend what its
+shapes miss. `select_bayes_before_fix` is the version without it. Both meet the five marks of the first test. The sixth mark, fewer false
+columns than before the fix on the long tests, was missed (4.7% against 4.4%), because the author's long tests have no effects strong enough
+to show the problem. `results/select_bayes_long_tables_2026-12-30.csv` has such effects on the same tables, planted afterwards with our own
+generator: 0.6 instead of 4.0 false columns a table, 99% instead of 88% of the true ones found.
+
+Use on panels of basketball players then showed three errors in the noise model, all with `groups` or weights: the level of the target and
+the length of an entity's history leaked into the shapes; weights that tell the precision were counted as if they wasted rows; and short
+histories with uneven weights looked like noise that lingers. `results/select_bayes_weights_2026-12-30.csv` compares the version with and
+without the correction on new effects in the tables of the second test: with weights, 2.17 instead of 1.54 of 4.86 true columns are found,
+and 0.37 instead of 0.13 false ones chosen; without weights almost nothing changes. `results/select_bayes_regression_2026-12-30.csv` has both blind
+tests again with the corrected version. These are checks, not blind results: scores are level (+0.002 and 0.000 on the tests that changed).
+
+A review before the merge found that the chance of a column was put together as if effects that exclude each other were independent, and
+that a target with one value per entity was not handled. `results/select_bayes_regression_2_2026-12-30.csv` has the blind tests with the
+final version: the ranking scores are the same as in the file before, and 56 of the 822 selected sets changed. On tests with planted columns
+the mean false share is 12.7% and 10.6%; it was 11.9% and 8.8% for the version that ran the second blind test.
+
 ## Output Schema
 
 Aggregated output is a JSON object:

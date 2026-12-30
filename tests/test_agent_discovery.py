@@ -30,7 +30,7 @@ from sklearn.preprocessing import OrdinalEncoder
 
 import sift
 from sift import __main__ as cli
-from sift import AutoKConfig
+from sift import AutoKConfig, select_bayes
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXTS = {"map": cli.read_map(), **cli.read_topics()}
@@ -248,6 +248,7 @@ FITS = {
         n_bootstrap=4, alpha=0.1, task="classification" if classes else "regression").fit(X, y, **options),
     "select_boruta": lambda X, y, classes=False, **options: sift.select_boruta(
         X, y, task="classification" if classes else "regression", max_iter=2, n_estimators=5, **options),
+    "select_bayes": lambda X, y, classes=False, **options: select_bayes(X, y, **options),
     "ModelSelector": modelled,
     "catboost_select": boosted,
     "permutation_importance": permuted,
