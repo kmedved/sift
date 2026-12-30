@@ -3,9 +3,11 @@
 1. Short fits of lines and differences settle the noise: averages shared by an entity or a time stamp, noise that
    lingers from row to row, outlying values of the target, or the working response and row weights of a yes/no target.
 2. Look at what the model so far leaves over and shortlist curves and pairs.
-3. Sample models built from straight lines, scaled differences of correlated columns, curves and pairs. The sampler
+3. Give effects that are very strong for the number of rows finer shapes, and take out what boosted trees of these
+   columns still explain. Otherwise look-alike columns would be taken in to mend what a shape misses.
+4. Sample models built from straight lines, scaled differences of correlated columns, curves and pairs. The sampler
    integrates the sizes of the effects out and averages over models, so the evidence decides which kinds are used.
-4. ``rank`` orders the columns by the credit each is expected to earn; ``selected`` are those with a role in more than
+5. ``rank`` orders the columns by the credit each is expected to earn; ``selected`` are those with a role in more than
    half of the sampled models.
 
 The amount of work is fixed, without a clock: the same data and seed give the same answer on the same kind of machine.
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 import scipy.sparse as sp
+from threadpoolctl import threadpool_limits
 
 from sift._numba import njit_optional_cache
 
@@ -23,14 +26,16 @@ F = np.float32
 # The search: shapes per column, columns with curves, pairs by product alone, pairs by product and own shapes, functions
 # multiplied in a pair, columns in the scan over all pairs.
 SHAPES, CURVES, PRODUCTS, SURFACES, FUNCS, SCANNED = 9, 60, 50, 25, 3, 2500
+FINE = 6  # further shapes, for the columns that need them
+STRONG = 1000.0  # squared t-value from which a missing hundredth of an effect would look like an effect of its own
 LOOKS = 2  # looks at what is left
 MOST_TERMS, STEPS, SWEEPS, CHAINS = 100, 30, 150, 8  # most terms at once, draws in a round, rounds, independent repeats
 FIRST_CLIP = 4.0  # robust standard deviations of the raw target
 DUPLICATE = 0.9  # correlation from which columns stand in for each other in the ranking
 # Terms of a curve: raw value, then rank polynomials of growing degree. Size and starting chance of use shrink with
-# roughness.
-CURVE_SIZE = np.array([1, 1, 1, 0.7, 0.5, 0.35, 0.25, 0.2, 0.15])
-CURVE_ON = np.array([0.5, 0.5, 0.5, 0.35, 0.25, 0.2, 0.15, 0.12, 0.1])
+# roughness. The further shapes come last.
+CURVE_SIZE = np.array([1, 1, 1, 0.7, 0.5, 0.35, 0.25, 0.2, 0.15] + [0.3] * FINE)
+CURVE_ON = np.array([0.5, 0.5, 0.5, 0.35, 0.25, 0.2, 0.15, 0.12, 0.1] + [0.15] * FINE)
 # Terms of a pair: two own shapes of each column, then products of (rank, rank squared, raw value) of both.
 PAIR_SIZE = np.array([1, 1, 1, 1, 1, 0.6, 0.3, 0.6, 0.4, 0.2, 0.3, 0.2, 0.1])
 PAIR_ON = np.array([0.4, 0.4, 0.4, 0.4, 0.5, 0.3, 0.3, 0.3, 0.3, 0.2, 0.3, 0.2, 0.2])
@@ -41,12 +46,14 @@ GRID = np.array(
     [0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128, 0.256, 0.512, 1.024, 2.048]
 )  # possible squared effect sizes, in noise variances
 NEAR, SHARE = 0.88, 0.35  # columns this correlated share a vote, and how fully
+BLOCK = 1024  # rows in a block of a long sum
 BLUR = 1e-4  # share of noise every column is taken to have
+LEFT = 0.01  # least share of the target that is taken to be noise: no shape is exact
 PAIR_R, POWER, MOST = 0.6, 12.0, 150_000  # differences: least correlation, preference for closer columns, longest list
 
 
 def _prep(X, w):
-    """Filled columns as clipped z-scores."""
+    """Filled columns as clipped z-scores; then the columns that reach further, and what the clipping took from them."""
     raw = np.array(X, dtype=F)
     ok = np.isfinite(raw)
     if not ok.all():
@@ -60,8 +67,13 @@ def _prep(X, w):
         R = raw[:, wild]
         low, mid, high = np.percentile(R, (25, 50, 75), axis=0).astype(F)
         reach = np.where(high > low, 100 * (high - low), np.inf).astype(F)
-        Z[:, wild] = _scaled(np.clip(_scaled(np.clip(R, mid - reach, mid + reach), w), -8, 8), w)
-    return np.clip(Z, -8, 8, out=Z)
+        R = _scaled(np.clip(R, mid - reach, mid + reach), w)
+        Z[:, wild] = _scaled(np.clip(R, -8, 8), w)
+    far = np.union1d(np.flatnonzero(np.abs(Z).max(axis=0) > 8), wild).astype(np.int64)
+    tail = Z[:, far] - np.clip(Z[:, far], -8, 8)
+    if len(wild):
+        tail[:, np.searchsorted(far, wild)] = R - np.clip(R, -8, 8)
+    return np.clip(Z, -8, 8, out=Z), far, tail
 
 
 def _scaled(A, w):
@@ -161,6 +173,15 @@ def _bends(x, v, w, K):
     return out
 
 
+def _cross(A, B):
+    """A.T @ B, added up in blocks of rows: one long sum in single precision would lose too many digits."""
+    total = 0
+    for i in range(0, len(A), BLOCK):
+        a, b = A[i : i + BLOCK], B[i : i + BLOCK]
+        total = total + (a.T @ (a if B is A else b)).astype(np.float64)
+    return total.astype(F)
+
+
 class Noise:
     """Row weights and the noise that rows share. Calling it filters the target and every function alike: first the part
     of the noise that lingers from one row of an entity to the next, then, for each label (entity, time), the share of
@@ -256,22 +277,24 @@ def _judge(r, codes, follows, w):
     return Noise(w, codes, shares, linger, follows)
 
 
-def _orth(funcs, w, tol=0.08, center=None, plain=1):
-    """Orthonormal functions of each column (weighted), in the given order. The plain ones may rest on few rows."""
-    out = []
+def _orth(funcs, w, tol=0.08, center=None, plain=1, done=()):
+    """Orthonormal functions of each column (weighted), in the given order. The plain ones may rest on few rows. Fine
+    functions come on top of those already done: a small part that is new is enough, if it rests on 30 rows."""
+    out, least = list(done), center.least if center else 0
     for f in funcs:
         f = center(f) if center else f - w @ f
         n0 = np.sqrt(w @ (f * f)) + 1e-9
         if center and (center.maps or center.linger) and not out:
             n0 = np.maximum(n0, 0.25)  # hardly anything left once shared averages are gone
-        for q in out:
+        for q in [*out, *out] if done else out:  # twice, as rounding matters for small parts
             f = f - q * (w @ (f * q))
         s = np.sqrt(w @ (f * f))
         f = np.where(s > tol * n0, f / np.maximum(s, 1e-9), 0).astype(F)
-        if center and center.least and len(out) >= plain:
-            f = np.where((w @ f**4) * (w @ w) * center.least > 1, 0, f).astype(F)
+        rows = max(least, 30) if done else least if len(out) >= plain else 0
+        if rows:
+            f = np.where((w @ f**4) * (w @ w) * rows > 1, 0, f).astype(F)
         out.append(f)
-    return out
+    return out[len(done) :]
 
 
 def _legendre(x, K):
@@ -450,6 +473,7 @@ def _factors(u, v, lam, half, rf, rho, gain, fac):
     one, c2, c3, c4, c5 = np.float32(1), np.float32(1 / 2), np.float32(1 / 6), np.float32(1 / 24), np.float32(1 / 120)
     lim, step, third = np.float32(8), np.float32(1 / 16), np.float32(1 / 3)
     for k in range(len(u)):
+        v[k] = max(v[k], lam[k])  # what is left of a term is never negative, whatever the rounding says
         x = u[k] * u[k] / v[k] * rf
         x = half * x * (one + x * (c2 + x * third))  # half * -log(1 - x), exact enough below the limit
         gain[k] = x
@@ -531,7 +555,7 @@ def _gibbs(
                     many[t] = np.random.gamma(few[t] + cnt[t], 1.0) / 1.1 + 1e-9
                 many[t] = min(many[t], 0.25 * np.exp(lognum[t]))  # never more than a quarter of the candidates
             if k > 0:
-                s2 = max(rss, 1e-6 * yy) / (2 * np.random.gamma(n / 2, 1.0))
+                s2 = max(rss, LEFT * yy) / (2 * np.random.gamma(n / 2, 1.0))
                 b = np.zeros(k)
                 Lo = np.linalg.cholesky(A[:k, :k] + 1e-9 * np.eye(k))
                 for a in range(k):
@@ -610,7 +634,7 @@ def _gibbs(
                 inside[i] = False
                 if kind[i] >= 2:
                     inside[i + twin if kind[i] == 2 else i - twin] = False
-        rss = max(rss, 1e-6 * yy)
+        rss = max(rss, LEFT * yy)
         rf = np.float32(1 / rss)
         base = np.log(1.5 / (c + 1.0)) if k < cap else -1e9
         _factors(u, v, lam, np.float32(half), rf, rho, gain, fac)
@@ -921,12 +945,12 @@ def _linear(Z, y, noise, neff, seed, sweeps=60):
     live = sd > (0.05 if noise.maps or noise.linger else 1e-6)
     scale = np.where(live, 1 / np.maximum(sd, 1e-9), 0).astype(F)
     A = A * scale * sw[:, None]
-    G = A.T @ A
+    G = _cross(A, A)
     v = (y * sw).astype(F)
     n = max(neff - noise.lost, 0.1 * neff)
     votes = _votes(G, live)
     V = _differences(G, live, votes)
-    o = _draw(G, A.T @ v, v @ v, n, _plain(len(live), live, votes), V, sweeps, seed)
+    o = _draw(G, _cross(A, v), v @ v, n, _plain(len(live), live, votes), V, sweeps, seed)
     return dict(
         A=A,
         G=G,
@@ -1022,7 +1046,7 @@ def _build(X, y, w, groups, time, seed):
     w = w / w.sum()
     neff = float(1 / (w @ w))
     n, p = X.shape
-    Z = _prep(X, w.astype(F))
+    Z, far, tail = _prep(X, w.astype(F))
     target, codes = Target(y, w), _codes((groups, time))
     w = w.astype(F)
     y = target.first
@@ -1045,7 +1069,7 @@ def _build(X, y, w, groups, time, seed):
 
     if noise.maps or noise.linger:
         own = _orth([Z], w)[0] * sw[:, None]
-        C = np.abs(own.T @ own)
+        C = np.abs(_cross(own, own))
     else:
         C = np.abs(pilot["G"])
     return dict(
@@ -1057,6 +1081,10 @@ def _build(X, y, w, groups, time, seed):
         fitted=pilot["inner"] / scale,
         line=pilot["line"],
         Z=Z,
+        far=far,
+        tail=tail,
+        strong=np.zeros(p, bool),
+        groups=groups,
         C=C,
         y=y * sw,
         scale=scale,
@@ -1070,12 +1098,23 @@ def _build(X, y, w, groups, time, seed):
     )
 
 
-def _shapes(M, cols, K):
-    """Orthonormal shapes of these columns after the noise model: line, then rank polynomials of growing degree."""
-    return (
-        np.stack(_orth([M["Z"][:, cols]] + _legendre(M["x"][cols].T, K - 1), M["w"], center=M["center"], plain=2))
-        * M["sw"][None, :, None]
-    )
+def _shapes(M, cols):
+    """Orthonormal shapes of these columns after the noise model: line, then rank polynomials of growing degree. Fine
+    shapes follow where they are needed: for strong columns whatever a product with a look-alike could imitate, and the
+    values beyond the clipping."""
+    z, w, strong = M["Z"][:, cols], M["w"], M["strong"][cols]
+    P = _legendre(M["x"][cols].T, SHAPES - 1)
+    out = _orth([z] + P, w, center=M["center"], plain=2)
+    fine = np.zeros((FINE, *z.shape), F)
+    need = strong | np.isin(cols, M["far"])
+    if need.any():
+        z, strong, tail = z[:, need], strong[need], np.zeros((len(z), need.sum()), F)
+        far = np.isin(cols[need], M["far"])
+        tail[:, far] = M["tail"][:, np.searchsorted(M["far"], cols[need][far])]
+        r, a, b = np.clip(z, -4, 4), P[0][:, need], P[1][:, need]
+        funcs = [f * strong for f in (a * r, b * r, r * r, z * z, z * z * z)] + [tail]
+        fine[:, :, need] = _orth(funcs, w, 0.02, M["center"], done=[f[:, need] for f in out])
+    return np.concatenate([np.stack(out), fine]) * M["sw"][None, :, None]
 
 
 @njit_optional_cache("f4[:,::1](f4[:,:,::1],i8[::1],i8[::1],f4[::1],f4[::1],f8)", fastmath=True)
@@ -1140,7 +1179,7 @@ def _shortlist(M, r, old):
     if old is not None:
         rough[old["cs"]] += 1e3 * (old["prob"][1][old["cs"]] > 0.05)
     cs = live[np.argsort(-rough[live])[: 2 * CURVES]]
-    B = _shapes(M, cs, SHAPES)
+    B = _shapes(M, cs)
     shape = _nested(_lbf_terms(neff * np.stack([b.T @ r for b in B[1:]]) ** 2, size)) + 1e6 * (rough[cs] > 500)
     D, pk = [_directions(B[1:], r, neff)], []
     if len(live) > 1:
@@ -1193,9 +1232,12 @@ def _shortlist(M, r, old):
 
 def _dictionary(M, cs, pk):
     """Lines, curves of columns cs and pairs pk, with their cross-products."""
-    p, L, C, n, A, kc, nq = M["p"], M.get("L", []), M["C"], M["n"], M["A"], SHAPES, len(pk)
+    p, L, C, n, A, kc, nq = M["p"], M.get("L", []), M["C"], M["n"], M["A"], SHAPES + FINE, len(pk)
     kp = len(L) ** 2
-    P = [M["B"].transpose(1, 2, 0).reshape(n, -1)] if len(cs) else []
+    on = np.ones((len(cs), kc), bool)  # fine shapes that a column does not have are left out
+    if len(cs):
+        on[:, SHAPES:] = (M["B"][SHAPES:] ** 2).sum(1).T > 0.5
+    P = [M["B"].transpose(1, 2, 0).reshape(n, -1)[:, on.ravel()]] if len(cs) else []
     if nq:
         P.append(
             _pair_block(L, M["at"][pk[:, 0]], M["at"][pk[:, 1]], M["w"], M["sw"], M["center"])
@@ -1203,22 +1245,30 @@ def _dictionary(M, cs, pk):
             .reshape(n, -1)
         )
     P = np.asfortranarray(np.hstack(P)) if P else np.zeros((n, 0), F, order="F")
-    X = A.T @ P
-    G = np.block([[M["G"], X], [X.T, P.T @ P]]).astype(F)
-    q0 = p + kc * len(cs)
+    X = _cross(A, P)
+    G = np.block([[M["G"], X], [X.T, _cross(P, P)]]).astype(F)
+    own = on.sum(1)
+    q0 = p + own.sum()
     start = np.concatenate(
-        [np.arange(p), p + kc * np.arange(len(cs)), q0 + 4 + (kp + 4) * np.arange(nq), q0 + (kp + 4) * np.arange(nq)]
+        [np.arange(p), p + np.cumsum(own) - own, q0 + 4 + (kp + 4) * np.arange(nq), q0 + (kp + 4) * np.arange(nq)]
     ).astype(np.int64)
-    size = np.concatenate([np.ones(p), np.full(len(cs), kc), np.full(nq, kp), np.full(nq, kp + 4)]).astype(np.int64)
+    size = np.concatenate([np.ones(p), own, np.full(nq, kp), np.full(nq, kp + 4)]).astype(np.int64)
     kind = np.repeat(np.arange(4), [p, len(cs), nq, nq]).astype(np.int64)
     own = np.array([0, 1, 2, 3] + [4 + 3 * a + b for a in range(len(L)) for b in range(len(L))])
-    decay = np.concatenate([np.ones(p), np.tile(CURVE_SIZE[:kc], len(cs)), np.tile(PAIR_SIZE[own], nq)]).astype(F)
-    rho = np.concatenate([np.ones(p), np.tile(CURVE_ON[:kc], len(cs)), np.tile(PAIR_ON[own], nq)]).astype(F)
+    decay, rho = (
+        np.concatenate([np.ones(p), np.tile(c, len(cs))[on.ravel()], np.tile(q[own], nq)]).astype(F)
+        for c, q in ((CURVE_SIZE, PAIR_SIZE), (CURVE_ON, PAIR_ON))
+    )
     rho[G.diagonal() < 0.5] = 0
     b = np.arange(len(L))  # terms that share an on/off chance: mirrored products count as one
     prod = (np.minimum.outer(b, b) * len(L) + np.maximum.outer(b, b)).ravel()
+    curve = np.r_[1 + np.arange(SHAPES), SHAPES + 3 + FUNCS**2 + np.arange(FINE)]
     term = np.concatenate(
-        [np.zeros(p), np.tile(1 + np.arange(kc), len(cs)), np.tile(1 + kc + np.r_[0, 0, 1, 1, 2 + prod], nq)]
+        [
+            np.zeros(p),
+            np.tile(curve, len(cs))[on.ravel()],
+            np.tile(1 + SHAPES + np.r_[0, 0, 1, 1, 2 + prod], nq),
+        ]
     ).astype(np.int64)
     live, v = M["live"], M["votes"]
     nr = float((1 / (C[np.ix_(live, live)] ** 8).sum(1)).sum())  # effective number of distinct columns
@@ -1246,9 +1296,9 @@ def _sample(M, D, y, sweeps, seed):
     """Draw models over the dictionary and average: size and chance by column (line, curve), pair and difference."""
     A, P, p, cs, nq = M["A"], D["P"], M["p"], D["cs"], len(D["pk"])
     imp, pip, coef, cimp, cpip = _draw(
-        D["G"], np.concatenate([A.T @ y, P.T @ y]), y @ y, M["neff"], D, M["V"], sweeps, seed
+        D["G"], np.concatenate([_cross(A, y), _cross(P, y)]), y @ y, M["neff"], D, M["V"], sweeps, seed
     )
-    out = dict(cs=cs, pk=D["pk"], fitted=A @ coef[:p].astype(F) + P @ coef[p:].astype(F))
+    out = dict(cs=cs, pk=D["pk"], coef=coef, fitted=A @ coef[:p].astype(F) + P @ coef[p:].astype(F))
     for name, v, c in (("size", imp, cimp), ("prob", pip, cpip)):
         curve = np.zeros(p)
         curve[cs] = v[p : p + len(cs)]
@@ -1276,6 +1326,48 @@ def _tame(r):
     return out
 
 
+def _strong(M, D, o, y):
+    """Columns with an effect so strong that the little a shape or a pair may miss of it would be seen."""
+    line, curve, pair, diff = o["size"]
+    size, left = line + curve, y - o["fitted"]
+    for q, v in ((D["pk"], pair), (np.column_stack([M["V"]["i"], M["V"]["j"]]), diff)):
+        np.add.at(size, q[:, 0], v)
+        np.add.at(size, q[:, 1], v)
+    return M["neff"] * size > STRONG * (left @ left)
+
+
+def _missed(M, D, o, y):
+    """What the strong columns explain beyond their shapes and pairs, by boosted trees judged on rows held out. Given
+    many rows, look-alike columns would otherwise be taken in to mend the shapes of strong effects."""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    p, pk, strong, n = M["p"], D["pk"], M["strong"], M["n"]
+    if not strong.any():
+        return 0
+    unit = np.concatenate([strong, strong[D["cs"]], np.zeros(len(pk), bool), strong[pk[:, 0]] & strong[pk[:, 1]]])
+    use = np.zeros(len(o["coef"]), bool)
+    for q in np.flatnonzero(unit):
+        use[D["start"][q] : D["start"][q] + D["size"][q]] = True
+    coef = o["coef"] * use
+    left = y - M["A"] @ coef[:p].astype(F) - D["P"] @ coef[p:].astype(F)
+    X = M["Z"].copy()
+    X[:, M["far"]] += M["tail"]
+    X, w, r = X[:, strong], M["w"] * n, left / M["sw"]
+    fold = np.arange(n) * min(50, n) // n % 5  # blocks of rows, or whole entities
+    if M["groups"] is not None and len(np.unique(M["groups"])) >= 5:
+        fold = np.unique(M["groups"], return_inverse=True)[1] % 5
+    guess = np.zeros(n, F)
+    with threadpool_limits(limits=1):  # sums over threads would differ in the last digit
+        for k in np.unique(fold):
+            trees = HistGradientBoostingRegressor(
+                min_samples_leaf=max(20, n // 1000), early_stopping=False, random_state=0
+            )
+            trees.fit(X[fold != k], r[fold != k], sample_weight=w[fold != k])
+            guess[fold == k] = trees.predict(X[fold == k])
+    guess = M["center"](guess) * M["sw"]
+    return (np.clip((guess @ left) / max(guess @ guess, 1e-12), 0, 1) * guess).astype(F)
+
+
 def _finish(M, seed):
     """Look for curves and pairs in what is left and sample; then average longer runs over the last dictionary."""
     y, V, target, fitted, o = M["y"], M["V"], M["target"], M["fitted"], None
@@ -1283,7 +1375,9 @@ def _finish(M, seed):
         D = _dictionary(M, *_shortlist(M, y - fitted, o))
         o = _sample(M, D, y, 60, seed + 20 + look)
         fitted = o["fitted"]
+        M["strong"] = _strong(M, D, o, y)
         y = (target.given(fitted / M["sw"] * M["scale"], M["center"]) / M["scale"] * M["sw"]).astype(F)
+    y = y - _missed(M, D, o, y)
     runs = [_sample(M, D, y, SWEEPS, seed + 1000 * k) for k in range(CHAINS)]
     o = {k: [np.mean([r[k][q] for r in runs], axis=0) for q in range(4)] for k in ("size", "prob")}
     line, curve, pair, diff = o["prob"]
