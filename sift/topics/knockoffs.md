@@ -38,8 +38,9 @@ statistics `"lsm"` and `"cefsplus"` have no proof of sign symmetry, whatever the
 
 ## An empty result
 
-**Knockoff+ cannot select one or two columns at a small q.** With `offset=1` the first possible discovery needs about `1/q` columns above
-the threshold: ten at `q=0.1`, three at `q=0.34`. A target with five true drivers returns nothing at `q=0.1`, however strong they are.
+**Knockoff+ cannot select one or two columns at a small q.** With `offset=1` the first possible discovery needs `1/q` columns, rounded up,
+above the threshold: ten at `q=0.1`, three at `q=0.34`. False ones count among them. So five true drivers can be returned at `q=0.1`, but only
+with at least five false columns beside them, and that is rare however strong they are: 1 of 200 simulated tables.
 
 ```python
 few = 2.0 * X["x0"] - 1.5 * X["x1"] + X["x2"] + 0.3 * rng.normal(size=n)
