@@ -28,7 +28,7 @@ print(as_result(found).curve.head())                 # k, criterion, criterion_s
 
 | Situation | Call |
 | --- | --- |
-| Regression, no wishes | `select_cefsplus(X, y, k="auto")`: EBIC, the measured default |
+| Regression, no wishes | `select_cefsplus(X, y, k="auto")`: EBIC, the measured default, or a calibrated stop when columns outnumber rows |
 | Rows repeat per entity | the same with `groups=`; the criterion becomes robust to clusters |
 | Prediction decides, many weak signals | `auto_k_config=AutoKConfig.predictive("kfold")`, or `"group_cv"` with `groups=`, `"time_holdout"` with `time=` |
 | Must be able to say "nothing here" | `AutoKConfig.discovery(alpha=0.05)`, a chi-square stop |
@@ -37,7 +37,8 @@ print(as_result(found).curve.head())                 # k, criterion, criterion_s
 | An honest estimate of the whole procedure | a selector class with `auto_k_mode="nested"` |
 
 A bare `k="auto"` is routed: EBIC for binary CEFS+, and for CEFS+ EBIC, or `perm_gap` when weights are so uneven that the effective number of rows is below 80% of
-the rows (strong time decay does that). Passing `groups` or `time` does not switch to held-out scoring, and neither does a config:
+the rows (strong time decay does that). When the columns outnumber the effective rows it is `perm_gap` too, or `chi2_stop` if the call has
+`groups`, `include`, `exclude` or `candidates`. Passing `groups` or `time` does not switch to held-out scoring, and neither does a config:
 **`AutoKConfig(max_k=60)` is the same router with a cap**, and only `k_method` picks another rule. A `strategy` or `metric` that the router
 does not read raises a warning. Up to 2.4.0 a config without `k_method` meant `evaluate`: name it to keep that.
 
@@ -97,6 +98,18 @@ pure-noise data sets where more than 3 columns were kept. Smaller is better:
 213 columns (regret 0.005), EBIC 200 (0.019), in 6.7 s against 2 ms. Read EBIC there as a count of detectable columns, and size
 by prediction. `AutoKConfig(k_method="auto", auto_dense_check=True)` warns when the two disagree by a factor of two.
 
+**More columns than rows break EBIC.** A path that gets as long as the table has rows fits any target, noise included. On 390 pure-noise
+tables of 25 to 100 rows and 80 to 500 columns, the mean number of columns kept:
+
+| Rule | Noise kept, mean | Most | Three strong columns found at 25, 43, 60 and 100 rows |
+| --- | ---: | ---: | --- |
+| `perm_gap`, what the router takes | 0.20 | 3 | 45%, 98%, 100%, 100% |
+| `chi2_stop` | 0.06 | 2 | 48%, 97%, 100%, 100% |
+| `"ebic"`, the router up to 2.4.0 | 43.7 | 93 | 76%, 100%, 100%, 100%, with 18 to 81 false ones beside them |
+
+With eight true columns or weak ones, fewer than 60 rows show only a part: 4% to 41% of eight, 16% to 82% of three weak ones. No rule here
+finds more without the noise.
+
 ## Held-out sizing
 
 ```python
@@ -146,6 +159,9 @@ print(scored.best_k, scored.scores)  # lower is better
 - `chi2_stop`, `penalized_objective`, `perm_gap` and `gaussian_cv` with the default `min_k=5` return at least five columns, even on noise.
 - **Grouped rows are not independent.** Pass `groups` to EBIC and the stops, otherwise repeated rows count as evidence. This holds for a
   1-D target and single columns; `n_eff_mode="kish"` turns it off.
+- **Short tables where EBIC still runs keep noise.** The router has no calibrated rule for blocks, `onehot` or a 2-D `y`, nor for binary
+  CEFS+ with `loss="logloss"`: with more columns than rows give a fixed `k`. Below about 120 rows EBIC also fails when the columns are
+  only nearly as many as the rows, from about 80%: name `AutoKConfig(k_method="perm_gap", min_k=0)`.
 - `max_k=100` bounds the path and is what costs time. If the pick equals `max_k`, raise it.
 
 ```names

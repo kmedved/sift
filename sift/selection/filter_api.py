@@ -1357,15 +1357,16 @@ def select_cefsplus(
         above ``1e6`` are rejected (drop or combine them). A ``(n, 1)``
         column follows the 1-D path bit-identically. ``within``, supervised
         ``cat_encoding``, and auto-k methods other than ``evaluate``,
-        ``elbow``, ``penalized_objective``, and measured ``k="auto"`` (EBIC)
+        ``elbow``, ``penalized_objective``, and ``k="auto"`` (always EBIC here)
         are rejected for ``q>=2``. The penalized-objective default uses
         likelihood df ``q·k`` (search multiplicity remains ``k``). The
         selection path itself is rank-based and invariant to per-target
         scaling, but ``k_method="evaluate"`` averages the per-target held-out
         errors in raw target units, so rescaling one target column can change
         the chosen ``k``; standardize the targets first when each should
-        count equally. With heavily skewed ``sample_weight`` the measured
-        ``k="auto"`` router uses the EBIC penalized objective for 2-D targets.
+        count equally. The ``k="auto"`` router uses the EBIC penalized
+        objective for every 2-D target. With more columns than rows EBIC keeps
+        noise, so give a fixed ``k`` there.
     k : int or "auto", default 75
         Number of features to select, treated as an *upper bound*.  ``"auto"``
         hands the count to the auto-k machinery -- see ``auto_k_config``.
@@ -1396,7 +1397,8 @@ def select_cefsplus(
         Auto-k policy used when ``k="auto"``.  Leaving it ``None`` selects the
         zero-config router, ``AutoKConfig(k_method="auto")``, which needs no
         ``groups`` or ``time`` and records its branch in
-        ``diagnostics_["auto_k"]``.  A config without ``k_method``, such as
+        ``diagnostics_["auto_k"]``: EBIC, or a calibrated stop when columns
+        outnumber the effective rows.  A config without ``k_method``, such as
         ``AutoKConfig(max_k=60)``, only sets its bounds.  CEFS+ supports the
         widest set of methods:
         ``"auto"``, ``"evaluate"``, ``"elbow"``, ``"xfit_objective"``,

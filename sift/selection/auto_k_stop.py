@@ -214,7 +214,9 @@ def select_k_chi2_stop(
     """Stop at the first patience-smoothed non-significant max-gain run.
 
     This is the rule behind ``AutoKConfig(k_method="chi2_stop")`` and the
-    ``AutoKConfig.discovery(alpha)`` preset. It is the calibrated elbow: each
+    ``AutoKConfig.discovery(alpha)`` preset, and the router's choice when
+    columns outnumber the effective rows and the call has groups or
+    conditioning. It is the calibrated elbow: each
     path step is tested as a maximum over the remaining candidates, and the
     path stops just before the first run of ``stop_patience`` consecutive
     non-significant steps. Its target is support recovery with an

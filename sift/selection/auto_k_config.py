@@ -100,8 +100,8 @@ class AutoKConfig:
           (equivalent to 1 here) unless you want that; the default 5 can turn a
           four-feature discovery into an empty one.
         - **Not a bound on the result** (``'knockoff_path'``,
-          ``'consensus'``, whose member median is not floored, and the EBIC
-          and permutation-gap branches of ``'auto'``): these can return fewer
+          ``'consensus'``, whose member median is not floored, and the EBIC,
+          permutation-gap and chi-square branches of ``'auto'``): these can return fewer
           than ``min_k`` features, including none.
     val_frac : float, default 0.2
         Time-holdout validation fraction, in (0, 1). Read by ``'evaluate'``,
@@ -282,7 +282,7 @@ class AutoKConfig:
         within groups. It needs a 1-D target, single-column steps and at
         least two groups with positive weight. Use a path-gain rule such as
         ``'chi2_stop'`` or ``'penalized_objective'`` (or ``'auto'`` when
-        routed to EBIC). Recorded gains stay raw. ``n_eff_mode`` still
+        routed to one of them). Recorded gains stay raw. ``n_eff_mode`` still
         controls the separate sandwich adjustment at stopping. This model
         provides no general finite-sample false discovery rate guarantee.
 
@@ -300,8 +300,8 @@ class AutoKConfig:
     (``gaussian_cv``), ``AutoKConfig.discovery(alpha)`` (``chi2_stop`` with
     ``min_k=0``), and ``AutoKConfig.downstream(strategy, metric, rule)``
     (``evaluate``). ``predictive(n_folds=...)`` maps to ``xfit_folds`` only.
-    Router branches override method-specific floors (``min_k=0`` for EBIC and
-    permutation-gap stops, at least 1 for Gaussian CV curves), so pass an
+    Router branches override method-specific floors (``min_k=0`` for EBIC,
+    permutation-gap and chi-square stops, at least 1 for Gaussian CV curves), so pass an
     explicit ``k_method`` that treats ``min_k`` as a floor when a hard
     minimum matters.
 
