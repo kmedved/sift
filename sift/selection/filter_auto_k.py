@@ -74,6 +74,7 @@ from sift.selection.filter_auto_k_router import (
     _auto_route_config as _auto_route_config,
     _auto_route_facts as _auto_route_facts,
     _strip_router_only_fields as _strip_router_only_fields,
+    _warn_unread_held_out_fields as _warn_unread_held_out_fields,
     auto_k_mode_label as auto_k_mode_label,
 )
 
@@ -1249,6 +1250,10 @@ def select_gaussian_auto_path(
     auto_k_module.validate_auto_k_config(auto_k_config)
     if auto_k_config.k_method != "auto":
         raise ValueError("select_gaussian_auto_path requires AutoKConfig(k_method='auto')")
+    _warn_unread_held_out_fields(
+        auto_k_config,
+        reads_splits=method != "cefsplus" or bool(auto_k_config.auto_dense_check),
+    )
     if auto_k_config.n_eff_mode == "cluster" and groups is None:
         raise ValueError("n_eff_mode='cluster' requires groups")
     from sift.selection.conditioning import omitted_conditioning, require_supported_auto_k

@@ -56,6 +56,7 @@ from sift.selection.cefsplus_binary_common import (
 from sift.selection.filter_auto_k import (
     _AUTOK_FIELD_DEFAULTS,
     _strip_router_only_fields,
+    _warn_unread_held_out_fields,
     AUTO_K_CURVE_KEY,
     auto_k_mode_label,
     build_auto_k_curve_payload,
@@ -718,6 +719,7 @@ def binary_auto_auto_payload(ctx: "FilterContext") -> SelectionPayload:
     assert ctx.auto_k_config is not None
     auto_k_module.validate_auto_k_config(ctx.auto_k_config)
     _reject_binary_auto_dense_options(ctx.auto_k_config)
+    _warn_unread_held_out_fields(ctx.auto_k_config, reads_splits=False)
     routed = _strip_router_only_fields(
         replace(
             ctx.auto_k_config,

@@ -104,7 +104,8 @@ rows without `y`, or the scores are missing or wrong. CatBoost needs a DataFrame
 2. **An empty selection is an answer**, not a failure: EBIC, stops, knockoffs and stability return nothing on noise.
 3. Knockoffs need about `1/q` true columns to return any: ten at `q=0.1`. Do not try other seeds until something comes out.
 4. **On panels pass `groups=` to `k="auto"`.** Otherwise traits that are constant per player look significant by chance.
-5. `k="auto"` is routed only for CEFS+; other filters need `groups`, `time` or a config. `AutoKConfig()` is a time holdout, not the router.
+5. `k="auto"` is routed only for CEFS+, and `AutoKConfig(max_k=60)` only caps that. Other filters need `groups`, `time` or a config, and
+   score held-out rows, which keeps columns even on noise.
 6. `k` is an upper bound, `include=` comes on top of it, and with blocks it counts blocks.
 7. With many weak signals EBIC counts what is detectable, not what predicts best: `AutoKConfig.predictive("kfold")`
    (shuffled folds, so hindsight; for later dates `"time_holdout"`).

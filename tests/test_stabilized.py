@@ -93,6 +93,17 @@ def test_ksg_inner_cv_reports_replacement_restriction_and_half_works():
     assert fitted.get_support().any()
 
 
+def test_nested_sizing_keeps_copies_of_a_row_out_of_different_splits():
+    rng = np.random.default_rng(904)
+    X = rng.normal(size=(80, 3))
+    y = X[:, 0] + rng.normal(size=80)
+    for mode, protected in {"nested": True, "prefix_only": False}.items():
+        config = AutoKConfig(auto_k_mode=mode, min_k=1, max_k=2)
+        base = CEFSPlusSelector(k="auto", auto_k_config=config, verbose=False)
+        fitted = Stabilized(base, n_resamples=1, resample="bootstrap", verbose=False).fit(X, y, time=np.arange(80))
+        assert fitted._multiplicity_weights_synthesized_ is protected
+
+
 def test_prebuilt_row_cache_rejected_before_resampling():
     rng = np.random.default_rng(9)
     X = rng.normal(size=(40, 3))

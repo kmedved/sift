@@ -57,6 +57,7 @@ from sift.selection.auto_k_config import (
     _is_real_number as _is_real_number,
     _suppress_auto_k_unused_field_warnings as _suppress_auto_k_unused_field_warnings,
     _warn_unused_method_fields as _warn_unused_method_fields,
+    auto_as_evaluate as auto_as_evaluate,
     resolve_auto_k_config as resolve_auto_k_config,
     validate_auto_k_config as validate_auto_k_config,
     with_effective_k_bounds as with_effective_k_bounds,
@@ -450,8 +451,8 @@ def select_k_auto(
         Ordered feature names. Entries missing from ``X.columns`` are dropped;
         the path is truncated to the effective ``max_k``.
     config : AutoKConfig
-        Must have ``k_method='evaluate'``. Reads ``strategy``, ``metric``,
-        ``min_k``, ``max_k``, ``val_frac`` (time holdout), ``n_splits``
+        Its ``k_method`` is ``'evaluate'``, or ``'auto'``, which means the
+        same here. Reads ``strategy``, ``metric``, ``min_k``, ``max_k``, ``val_frac`` (time holdout), ``n_splits``
         (group CV), ``selection_rule`` and its tolerance fields, and
         ``auto_k_mode``.
     groups : ndarray of shape (n_samples,) or str, optional
@@ -555,7 +556,7 @@ def select_k_auto(
     Raises
     ------
     ValueError
-        If ``config.k_method`` is not ``'evaluate'``, if ``X`` has duplicate
+        If ``config.k_method`` names another rule, if ``X`` has duplicate
         column labels, if ``strategy='time_holdout'`` without ``time`` or
         ``strategy='group_cv'`` without ``groups``, if fewer than two groups
         are available, if ``strategy`` is unknown, or if ``within`` is set
@@ -591,11 +592,9 @@ def select_k_auto(
     with ``score=inf`` so it cannot win on partial coverage. Cost is one
     proxy-model fit per (split, k) -- one split under ``'time_holdout'``, up
     to ``n_splits`` under ``'group_cv'`` -- which makes this the most
-    expensive auto-k rule in the library. ``k_method='auto'`` is *not*
-    handled here: the router
-    lives in `sift.selection.filter_auto_k` and dispatches to a concrete
-    rule (EBIC by default for CEFS+), so this function rejects any
-    ``k_method`` other than ``'evaluate'``.
+    expensive auto-k rule in the library. The router of ``k_method='auto'``
+    belongs to the selectors (EBIC by default for CEFS+). It is not consulted
+    here: this function always scores the given path on held-out rows.
 
     Examples
     --------
@@ -629,6 +628,7 @@ def select_k_auto(
     time = metadata.time
     sample_weight = metadata.sample_weight
     within_mode = validate_within(within)
+    config = auto_as_evaluate(config)
     _ensure_supported_auto_k_mode(config, within=within_mode)
     if config.k_method != "evaluate" and within_mode is not None:
         # select_k_elbow scores an objective path and takes no within, so

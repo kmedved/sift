@@ -165,6 +165,77 @@ def _regression_data(n: int = 240):
     return (X, y)
 
 
+def _collinear_table(signal: bool):
+    """Twenty factors with six near copies each; the first four carry the signal."""
+    rng = np.random.default_rng(1)
+    latent = rng.normal(size=(1000, 20))
+    values = np.repeat(latent, 6, axis=1) + 0.23 * rng.normal(size=(1000, 120))
+    X = pd.DataFrame(values, columns=[f"f{i // 6}_{i % 6}" for i in range(120)])
+    y = rng.normal(size=1000) + (latent[:, :4] @ [1.0, -0.8, 0.7, 0.6] if signal else 0.0)
+    return X, y, {"groups": np.repeat(np.arange(50), 20), "time": np.arange(1000)}
+
+
+@pytest.mark.parametrize("select", [select_cefsplus, select_cefsplus_binary])
+@pytest.mark.parametrize("container", [pd.DataFrame, np.asarray])
+def test_a_config_with_bounds_only_caps_the_router(select, container):
+    def picked(signal, config):
+        X, y, context = _collinear_table(signal)
+        y = (y > 0).astype(int) if select is select_cefsplus_binary else y
+        return select(container(X), y, k="auto", auto_k_config=config, verbose=False, **context)
+
+    config = AutoKConfig(max_k=60)
+    with pytest.warns(UserWarning, match="selected 0 features"):
+        assert picked(False, config) == []
+    found = picked(True, config)
+    assert found == picked(True, AutoKConfig(k_method="auto", max_k=60)) == picked(True, None)
+    columns = list(_collinear_table(True)[0])
+    factors = {(name if container is pd.DataFrame else columns[int(name[1:])]).split("_")[0] for name in found}
+    assert factors == {"f0", "f1", "f2", "f3"}
+
+
+@pytest.mark.parametrize("select", [select_cefsplus, select_cefsplus_binary])
+def test_router_names_the_held_out_settings_it_does_not_read(select):
+    X, y = _regression_data()
+    y = (y > 0).astype(int) if select is select_cefsplus_binary else y
+    context = {"groups": np.repeat(np.arange(24), 10), "verbose": False}
+    metric = "logloss" if select is select_cefsplus_binary else "mae"
+    config = AutoKConfig(strategy="group_cv", metric=metric, min_k=1, max_k=4)
+    with pytest.warns(UserWarning, match="sets metric, strategy, but k_method='auto'.*'evaluate'"):
+        select(X, y, k="auto", auto_k_config=config, **context)
+    select(X, y, k="auto", auto_k_config=dataclasses.replace(config, k_method="evaluate"), **context)
+
+
+def test_gaussian_mrmr_router_reads_the_strategy_but_not_the_metric():
+    X, y = _regression_data()
+    options = {"task": "regression", "estimator": "gaussian", "groups": np.repeat(np.arange(24), 10)}
+    config = AutoKConfig(strategy="group_cv", min_k=1, max_k=4)
+    result = select_mrmr(X, y, k="auto", auto_k_config=config, return_result=True, verbose=False, **options)
+    assert result.diagnostics_["auto_k"]["auto_routing"]["chosen"] == "gaussian_cv"
+    with pytest.warns(UserWarning, match="sets metric, but"):
+        select_mrmr(X, y, k="auto", auto_k_config=dataclasses.replace(config, metric="mae"), verbose=False, **options)
+
+
+@pytest.mark.parametrize("weights", [None, np.linspace(0.5, 1.5, 240)])
+def test_without_a_router_auto_means_evaluate(weights):
+    X, y = _regression_data()
+    time = np.arange(len(y))
+    auto = AutoKConfig(min_k=1, max_k=4)
+    evaluate = dataclasses.replace(auto, k_method="evaluate")
+
+    def runs(config):
+        nested = dataclasses.replace(config, auto_k_mode="nested")
+        fit = {"time": time, "sample_weight": weights}
+        return (
+            select_mrmr(X, y, k="auto", task="regression", auto_k_config=config, verbose=False, **fit),
+            select_jmi(X, y, k="auto", task="regression", auto_k_config=config, verbose=False, **fit),
+            select_k_auto(X, y.to_numpy(), list(X), config, **fit)[:2],
+            sift.MRMRSelector(k="auto", auto_k_config=config, verbose=False).fit(X, y, **fit).selected_features_,
+            sift.CEFSPlusSelector(k="auto", auto_k_config=nested, verbose=False).fit(X, y, **fit).selected_features_,
+        )
+
+    assert runs(auto) == runs(evaluate)
+
+
 def test_shuffled_gaussian_cv_rejects_a_missing_seed():
     X, y = _regression_data()
     config = AutoKConfig(k_method="gaussian_cv", strategy="kfold", random_state=None)

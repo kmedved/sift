@@ -321,7 +321,11 @@ def test_which_rule_sizes_which_path(row):
     for (names, options), cell in zip([ROUTES[header] for header in RULES[0][1:]], row[1:], strict=True):
         for name in names:
             call = configured(row[0].strip("`"), **options)
-            assert runs(lambda: FITS[name](X, Y, **call)) == {"yes": True, "no": False}[cell], name
+            if cell == "as `evaluate`":
+                call |= configured("evaluate")
+                call["auto_k_config"].k_method = row[0].strip("`")
+            assert runs(lambda: FITS[name](X, Y, **call)) == (cell != "no"), name
+            assert cell in {"yes", "no", "as `evaluate`"}
 
 
 def test_rules_are_all_documented():

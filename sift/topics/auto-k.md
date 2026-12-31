@@ -37,14 +37,15 @@ print(as_result(found).curve.head())                 # k, criterion, criterion_s
 | An honest estimate of the whole procedure | a selector class with `auto_k_mode="nested"` |
 
 A bare `k="auto"` is routed: EBIC for binary CEFS+, and for CEFS+ EBIC, or `perm_gap` when weights are so uneven that the effective number of rows is below 80% of
-the rows (strong time decay does that). Passing `groups` or `time` does not switch to held-out scoring. **`AutoKConfig()` is not the
-router**: its defaults are `k_method="evaluate"`, `strategy="time_holdout"`, `min_k=5`. The router is `AutoKConfig.default()`.
+the rows (strong time decay does that). Passing `groups` or `time` does not switch to held-out scoring, and neither does a config:
+**`AutoKConfig(max_k=60)` is the same router with a cap**, and only `k_method` picks another rule. A `strategy` or `metric` that the router
+does not read raises a warning. Up to 2.4.0 a config without `k_method` meant `evaluate`: name it to keep that.
 
 ## Which rule works on which path
 
 | `k_method` | classic mRMR, JMI, JMIM | Gaussian mRMR, JMI, JMIM | CEFS+ | binary CEFS+ |
 | --- | --- | --- | --- | --- |
-| `auto` | no | yes | yes | yes |
+| `auto` | as `evaluate` | yes | yes | yes |
 | `evaluate` | yes | yes | yes | yes |
 | `elbow` | no | yes | yes | yes |
 | `penalized_objective` | no | no | yes | yes |
@@ -58,6 +59,9 @@ router**: its defaults are `k_method="evaluate"`, `strategy="time_holdout"`, `mi
 | `stability` | no | yes | yes | no |
 | `changepoint` | no | no | yes | yes |
 | `consensus` | no | no | yes | no |
+
+Classic paths, nested mode and `select_k_auto` know no other rule than `evaluate`, so `auto` means it there. On Gaussian mRMR, JMI and
+JMIM `auto` is `gaussian_cv`.
 
 What else a call to CEFS+ may ask for, by rule:
 
@@ -111,7 +115,9 @@ print(select_mrmr(X, y, k="auto", task="regression", time=day, auto_k_config=by_
 - Rules: `best`; `one_se`, which needs at least two folds; `plateau` and `tolerance`, which need `score_abs_tol` or `score_rel_tol` and
   take a smaller `k` that is practically as good.
 - **`evaluate` on a fixed path is optimistic**: the path has seen the held-out rows. It compares values of `k`; it does not estimate
-  the error of the pipeline. Nested mode refits the path in every fold, for selector classes and `evaluate`:
+  the error of the pipeline. **On noise it keeps columns**: with 120 collinear noise columns and 1,000 rows, a median of 15 and up to 60
+  (20 seeds, `max_k=60`), where the router keeps 0 or 1. A path from the training rows alone still kept 5 to 60, so do not size
+  discoveries this way. Nested mode refits the path in every fold, for selector classes and `evaluate`:
 
 ```python
 nested = AutoKConfig(k_method="evaluate", strategy="group_cv", auto_k_mode="nested", selection_rule="one_se", min_k=1, max_k=10)
