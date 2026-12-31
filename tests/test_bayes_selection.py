@@ -152,6 +152,22 @@ def test_short_entities_with_uneven_weights_do_not_look_like_lingering_noise():
     assert _judge(y, [player], follows, weights, spread).linger == 0
 
 
+@pytest.mark.parametrize("stays", [0, 0.6, 0.9])
+def test_lingering_noise_does_not_bring_columns_of_entities_or_dates_in(stays):
+    """The first row of an entity keeps more of a shared shock than the later ones once lingering noise is out."""
+    rng = np.random.default_rng(0)
+    size, start = rng.integers(3, 12, 140), rng.integers(0, 40, 140)
+    firm = np.repeat(np.arange(140), size)
+    year = np.concatenate([np.arange(a, a + k) for a, k in zip(start, size)])
+    noise = np.concatenate([lingering(rng, k + 50, stays)[50:] for k in size])
+    X = pd.DataFrame(rng.normal(size=(140, 12))[firm]).add_prefix("trait")
+    X = X.join(pd.DataFrame(rng.normal(size=(50, 4))[year]).add_prefix("yearly")).assign(own=rng.normal(size=len(firm)))
+    y = X["own"] + 3 * rng.normal(size=140)[firm] + rng.normal(size=50)[year] + noise
+    assert select_bayes(X, y, groups=firm, time=year) == ["own"]
+    y = y + 3 * X["trait0"]
+    assert set(select_bayes(X, y, groups=firm, time=year)) == {"own", "trait0"}
+
+
 def test_one_series_without_groups():
     """Noise that lingers from row to row makes slow columns look useful unless the time is known."""
     rng = np.random.default_rng(3)

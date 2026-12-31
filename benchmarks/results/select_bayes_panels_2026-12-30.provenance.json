@@ -1,0 +1,214 @@
+{
+ "date": "2026-12-30",
+ "csv_sha256": "7e19abf052a89fe5acee97c41dcdc5e60690b1027aef73996d9316b444e9824a",
+ "machine": "Mac Studio (arm64), one thread per fit",
+ "engine_sha256": {
+  "select_bayes": "bd50fd9095333e3031f84c96f836a4fc52775f71291361e990be52a1e48e61fe",
+  "select_bayes_before": "commit d7d5f5d"
+ },
+ "what": "Made-up panels of 140 entities, 20 draws per setting. The target has a level per entity (sd 3), a shock per date (sd 1), noise of sd 1 that lingers from one row of an entity to the next, and two true columns. Not a blind test: run while the correction was made.",
+ "generator": "sift-autoresearch/sift_ar/panel_noise_check.py",
+ "columns": {
+  "lingers": "correlation of the noise of neighbouring rows of an entity",
+  "own": "the true column that differs from row to row was selected",
+  "trait": "the true column that never changes within an entity was selected",
+  "false_entity": "selected among 12 useless columns that never change within an entity",
+  "false_date": "selected among 4 useless columns with one value per date",
+  "false_slow": "selected among 6 useless columns that move slowly within an entity",
+  "false_row": "selected among 5 useless columns that differ from row to row"
+ },
+ "means": {
+  "every entity on every date, lingers 0.0, select_bayes_before": {
+   "own": 1.0,
+   "trait": 0.75,
+   "false_entity": 0.0,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.3, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 1.8,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.6, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 7.9,
+   "false_date": 0.0,
+   "false_slow": 0.15,
+   "false_row": 0.2
+  },
+  "every entity on every date, lingers 0.9, select_bayes_before": {
+   "own": 1.0,
+   "trait": 0.9,
+   "false_entity": 8.6,
+   "false_date": 0.0,
+   "false_slow": 0.1,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.0, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.4,
+   "false_date": 0.45,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.3, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 10.7,
+   "false_date": 2.5,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.6, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 9.95,
+   "false_date": 3.1,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.9, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 5.2,
+   "false_date": 4.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.0, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 0.5,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.3, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 10.8,
+   "false_date": 3.45,
+   "false_slow": 0.0,
+   "false_row": 0.05
+  },
+  "different starts, a third of the rows missing, lingers 0.6, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 10.4,
+   "false_date": 3.55,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.9, select_bayes_before": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 5.75,
+   "false_date": 4.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.0, select_bayes": {
+   "own": 1.0,
+   "trait": 0.75,
+   "false_entity": 0.0,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.3, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.0,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.6, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.0,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "every entity on every date, lingers 0.9, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.0,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.0, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 0.45,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.3, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 0.3,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.6, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.0,
+   "false_date": 0.05,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "entities start at different dates, lingers 0.9, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 0.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.0, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 0.5,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.3, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.15,
+   "false_date": 1.85,
+   "false_slow": 0.0,
+   "false_row": 0.1
+  },
+  "different starts, a third of the rows missing, lingers 0.6, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 0.05,
+   "false_date": 3.8,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  },
+  "different starts, a third of the rows missing, lingers 0.9, select_bayes": {
+   "own": 1.0,
+   "trait": 1.0,
+   "false_entity": 1.2,
+   "false_date": 4.0,
+   "false_slow": 0.0,
+   "false_row": 0.0
+  }
+ }
+}

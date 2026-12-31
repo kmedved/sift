@@ -153,6 +153,8 @@ columns than the version tested, with 14% false choices.
 - `relevance` is the chance under this model, not an error rate. For a claim at `q` use `select_fdr` (`knockoffs`).
 - Pass `groups=` and `time=`: rows of an entity or a day may share noise (looked for with more than three rows each), and noise may
   linger. With `time=` alone, all rows are one series. Without them, slow or entity-constant columns look useful by chance.
+- **Do not trust columns that only tell the date** (a yearly rate) when noise lingers and entities miss rows: on made-up panels 2 to 4 of
+  4 useless ones came in. Columns that never change within an entity did better: 1 of 12 in the worst such panel, else 0 to 0.2.
 - Only the average of `y` is modelled. A column that changes nothing but the spread stays out.
 - With many rows and strong effects a few neighbours of the true columns can come in, because no shape fits exactly: 0.6 a table on six
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
