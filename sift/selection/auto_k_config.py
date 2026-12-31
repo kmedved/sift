@@ -40,7 +40,9 @@ class AutoKConfig:
     Every option is a flat dataclass field; ``k_method`` decides which of them
     is actually read. Setting a field that the chosen ``k_method`` ignores
     emits a ``UserWarning`` naming that field, so a config cannot quietly
-    pretend to control something. ``AutoKConfig.from_groups(...)`` accepts the
+    pretend to control something. The router, ``k_method='auto'``, may take any
+    of several rules, so it names only the held-out settings that none of its
+    routes for this selector reads. ``AutoKConfig.from_groups(...)`` accepts the
     frozen option groups in `sift.selection.auto_k_options` and flattens
     them into these same fields; the ``objective``, ``test``, ``perm``,
     ``knockoff``, ``cv``, ``stability``, and ``experimental`` properties are
@@ -48,16 +50,21 @@ class AutoKConfig:
 
     Attributes
     ----------
-    k_method : str, default 'evaluate'
-        Rule that turns a feature path into a k. One of ``'evaluate'``,
+    k_method : str, default 'auto'
+        Rule that turns a feature path into a k. ``'auto'`` is the measured
+        router that ``k="auto"`` uses on CEFS+ without a config, so
+        ``AutoKConfig(max_k=60)`` only caps it. Classic mRMR, JMI and JMIM,
+        ``auto_k_mode='nested'`` and ``select_k_auto`` have no router: there
+        ``'auto'`` means ``'evaluate'``. The other rules are ``'evaluate'``,
         ``'elbow'``, ``'penalized_objective'``, ``'chi2_stop'``,
         ``'forward_stop'``, ``'perm_gap'``, ``'knockoff_path'``,
         ``'xfit_objective'``, ``'gaussian_cv'``, ``'k_posterior'``,
-        ``'stability'``, ``'changepoint'``, ``'consensus'``, or ``'auto'``
-        (the measured router, which never warns about unused fields).
+        ``'stability'``, ``'changepoint'``, and ``'consensus'``.
     strategy : str, default 'time_holdout'
         Split scheme: ``'time_holdout'``, ``'group_cv'``, or ``'kfold'``.
-        Read by ``'evaluate'``, ``'gaussian_cv'``, and ``'xfit_objective'``.
+        Read by ``'evaluate'``, ``'gaussian_cv'``, and ``'xfit_objective'``,
+        not by the router on CEFS+: naming a strategy does not ask for
+        held-out scoring, ``k_method`` does.
         ``'kfold'`` is rejected for ``k_method='evaluate'``.
     metric : str or sklearn scorer, default 'auto'
         Prefix score for ``k_method='evaluate'``. ``'auto'`` resolves to
@@ -325,7 +332,7 @@ class AutoKConfig:
         "changepoint",
         "consensus",
         "auto",
-    ] = "evaluate"
+    ] = "auto"
     strategy: Literal["time_holdout", "group_cv", "kfold"] = "time_holdout"
     metric: Any = "auto"
     max_k: int = 100
@@ -1143,6 +1150,11 @@ def with_effective_k_bounds(config: AutoKConfig, *, min_k: int, max_k: int) -> A
     return replace(config, min_k=int(min_k), max_k=int(max_k))
 
 
+def auto_as_evaluate(config: AutoKConfig) -> AutoKConfig:
+    """Read ``k_method='auto'`` as ``'evaluate'`` where there is no router."""
+    return replace(config, k_method="evaluate") if config.k_method == "auto" else config
+
+
 def resolve_auto_k_config(
     auto_k_config: Optional[AutoKConfig],
     time: Optional[np.ndarray],
@@ -1150,13 +1162,19 @@ def resolve_auto_k_config(
     *,
     allow_nested: bool = False,
     within: str | None = None,
+    has_router: bool = True,
 ) -> AutoKConfig:
     """Resolve auto-k config, inferring strategy from supplied split context.
+
+    ``has_router=False`` marks a selector that sizes its path by held-out
+    score only; nested mode has no router either.
 
     ``within`` only sharpens the guidance on the ``evaluate``/``kfold``
     rejection; it does not change which configs are accepted.
     """
     if auto_k_config is not None:
+        if not has_router or auto_k_config.auto_k_mode == "nested":
+            auto_k_config = auto_as_evaluate(auto_k_config)
         _ensure_supported_auto_k_mode(
             auto_k_config,
             allow_nested=allow_nested,
@@ -1165,7 +1183,7 @@ def resolve_auto_k_config(
         )
         return auto_k_config
     if time is not None:
-        config = AutoKConfig(strategy="time_holdout")
+        config = AutoKConfig(k_method="evaluate", strategy="time_holdout")
         _ensure_supported_auto_k_mode(
             config,
             allow_nested=allow_nested,
@@ -1173,7 +1191,7 @@ def resolve_auto_k_config(
         )
         return config
     if groups is not None:
-        config = AutoKConfig(strategy="group_cv")
+        config = AutoKConfig(k_method="evaluate", strategy="group_cv")
         _ensure_supported_auto_k_mode(
             config,
             allow_nested=allow_nested,

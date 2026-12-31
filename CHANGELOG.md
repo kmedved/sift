@@ -4,7 +4,19 @@ What changes in behavior between versions. Older history: `git show pre-agent-do
 
 ## Unreleased
 
-Selections, defaults and signatures of what 2.4.0 has are unchanged. The documentation is now for agents and inside the package.
+The documentation is now for agents and inside the package. Selections, defaults and signatures of what 2.4.0 has are unchanged but for
+one default:
+
+**Changed default.** `AutoKConfig()` has `k_method="auto"` instead of `"evaluate"`, so `AutoKConfig(max_k=60)` caps the router of CEFS+ and
+no longer replaces it by a time holdout that keeps noise. On 20 tables of 1,000 rows and 120 collinear noise columns it kept a median of
+15 columns and up to 60, now 0 and at most 1; with eight true factors it finds all eight in 11 columns instead of 30.
+
+- It changes `k="auto"` with a config that names no `k_method`, in `select_cefsplus`, `select_cefsplus_binary`, Gaussian mRMR, JMI and
+  JMIM, and their classes; CEFS+ then needs no `groups` or `time`. **`k_method="evaluate"` restores the old result.** `strategy`, `metric`
+  and other held-out settings no longer choose held-out scoring; where the router does not read them, a `UserWarning` says so. With
+  `within=`, or `target_cv` with `groups` or `time`, such a config is now refused, as `k="auto"` without one is on CEFS+.
+- Classic mRMR, JMI and JMIM, `auto_k_mode="nested"` and `select_k_auto` have no router. There `"auto"` means `"evaluate"`, so their
+  results stay, and an explicit `k_method="auto"` works instead of raising.
 
 - **New: `select_bayes`** finds the columns that a target depends on, with one Bayesian search over lines, curves, pairs and differences of
   close columns. It chooses the count itself and takes `groups`, `time` and weights, and learns from the data how much the weights say about

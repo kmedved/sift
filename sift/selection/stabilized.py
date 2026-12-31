@@ -318,6 +318,8 @@ def _base_has_inner_row_cv(selector: Any) -> bool:
             return True
         if getattr(estimator, "k", None) == "auto":
             config = getattr(estimator, "auto_k_config", None)
+            if getattr(config, "auto_k_mode", None) == "nested":
+                return True
             method = "auto" if config is None else str(getattr(config, "k_method", "auto"))
             if method == "consensus":
                 if not {"gaussian_cv", "xfit_objective"}.intersection(config.consensus_methods):

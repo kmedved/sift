@@ -6,7 +6,9 @@ from dataclasses import replace
 
 import numpy as np
 
+from sift._deprecate import warn_external
 from sift.selection.auto_k import AutoKConfig
+from sift.selection.auto_k_config import _differs_from_default
 
 
 def auto_k_mode_label(config: AutoKConfig) -> str:
@@ -66,6 +68,30 @@ def _strip_router_only_fields(config: AutoKConfig) -> AutoKConfig:
         auto_dense_min_frac=_AUTOK_FIELD_DEFAULTS.auto_dense_min_frac,
         auto_dense_disagreement_ratio=_AUTOK_FIELD_DEFAULTS.auto_dense_disagreement_ratio,
     )
+
+
+def _warn_unread_held_out_fields(config: AutoKConfig, *, reads_splits: bool) -> None:
+    """Name held-out settings that no route reads.
+
+    They ask for a held-out score, which the router gives only to the Gaussian
+    mRMR, JMI and JMIM paths and to the dense check (``reads_splits``), and by
+    its own metric and rule even there.
+    """
+    fields = ["metric", "n_splits", "selection_rule", "score_abs_tol", "score_rel_tol"]
+    fields += ["plateau_prefer", "plateau_min_points"]
+    if not reads_splits:
+        fields += ["strategy", "val_frac", "one_se_multiplier"]
+    unread = [
+        name
+        for name in fields
+        if _differs_from_default(getattr(config, name), getattr(_AUTOK_FIELD_DEFAULTS, name))
+    ]
+    if unread:
+        warn_external(
+            f"AutoKConfig sets {', '.join(unread)}, but k_method='auto' does not use "
+            "that here. Set k_method='evaluate' to size by held-out score.",
+            UserWarning,
+        )
 
 
 def _auto_route_config(config: AutoKConfig, facts: dict) -> tuple[AutoKConfig, str]:

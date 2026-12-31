@@ -445,7 +445,8 @@ def select_mrmr(
         ``k_method="evaluate"`` with ``estimator="classic"``, and additionally
         ``"auto"``, ``"elbow"``, ``"gaussian_cv"``, ``"xfit_objective"`` and
         ``"stability"`` with ``estimator="gaussian"``; any other method is
-        rejected by name.  ``within`` additionally restricts auto-k to
+        rejected by name.  With ``estimator="classic"``, ``"auto"`` means
+        ``"evaluate"``.  ``within`` additionally restricts auto-k to
         ``"evaluate"``, ``"gaussian_cv"``, and ``"xfit_objective"``.
         Function-style calls stay on ``auto_k_mode="prefix_only"``: one path
         is built and its prefixes are scored.
@@ -816,8 +817,8 @@ def select_jmi(
     auto_k_config : AutoKConfig or None, default None
         Auto-k policy used when ``k="auto"``.  ``None`` infers the strategy
         from ``time`` or ``groups`` and raises if neither is present.  The
-        classic estimators support ``k_method="evaluate"`` only;
-        ``estimator="gaussian"`` additionally supports ``"auto"``,
+        classic estimators support ``k_method="evaluate"`` only, and read
+        ``"auto"`` as that; ``estimator="gaussian"`` additionally supports ``"auto"``,
         ``"elbow"``, ``"gaussian_cv"``, ``"xfit_objective"`` and
         ``"stability"``.  ``within`` additionally restricts auto-k to
         ``"evaluate"``, ``"gaussian_cv"``, and ``"xfit_objective"``.
@@ -1097,8 +1098,8 @@ def select_jmim(
     auto_k_config : AutoKConfig or None, default None
         Auto-k policy used when ``k="auto"``.  ``None`` infers the strategy
         from ``time`` or ``groups`` and raises if neither is present.  The
-        classic estimators support ``k_method="evaluate"`` only;
-        ``estimator="gaussian"`` additionally supports ``"auto"``,
+        classic estimators support ``k_method="evaluate"`` only, and read
+        ``"auto"`` as that; ``estimator="gaussian"`` additionally supports ``"auto"``,
         ``"elbow"``, ``"gaussian_cv"``, ``"xfit_objective"`` and
         ``"stability"``.  ``within`` additionally restricts auto-k to
         ``"evaluate"``, ``"gaussian_cv"``, and ``"xfit_objective"``.
@@ -1395,7 +1396,9 @@ def select_cefsplus(
         Auto-k policy used when ``k="auto"``.  Leaving it ``None`` selects the
         zero-config router, ``AutoKConfig(k_method="auto")``, which needs no
         ``groups`` or ``time`` and records its branch in
-        ``diagnostics_["auto_k"]``.  CEFS+ supports the widest set of methods:
+        ``diagnostics_["auto_k"]``.  A config without ``k_method``, such as
+        ``AutoKConfig(max_k=60)``, only sets its bounds.  CEFS+ supports the
+        widest set of methods:
         ``"auto"``, ``"evaluate"``, ``"elbow"``, ``"xfit_objective"``,
         ``"gaussian_cv"``, ``"stability"``, ``"penalized_objective"``,
         ``"k_posterior"``, ``"chi2_stop"``, ``"forward_stop"``,
@@ -1715,8 +1718,9 @@ def select_cefsplus_binary(
     auto_k_config : AutoKConfig or None, default None
         Auto-k policy used when ``k="auto"``.  Leaving it ``None`` selects the
         zero-config router, ``AutoKConfig(k_method="auto")``, which needs no
-        ``groups`` or ``time``.  Binary CEFS+ supports ``"auto"``,
-        ``"evaluate"``, ``"elbow"``, ``"penalized_objective"``,
+        ``groups`` or ``time``.  A config without ``k_method``, such as
+        ``AutoKConfig(max_k=60)``, only sets its bounds.  Binary CEFS+ supports
+        ``"auto"``, ``"evaluate"``, ``"elbow"``, ``"penalized_objective"``,
         ``"k_posterior"``, and ``"changepoint"``; the log-loss path also
         rejects non-default ``auto_dense_*`` fields rather than ignoring them,
         while ``loss="brier"`` inherits the Gaussian CEFS+ contract.  For
@@ -1941,6 +1945,7 @@ def _select_filter(
                 ctx.time,
                 ctx.groups,
                 within=ctx.within,
+                has_router="auto" in spec.auto_k_handlers,
             )
         ctx = replace(
             ctx,

@@ -989,6 +989,8 @@ class _BaseSelector(SelectorMixin, BaseEstimator):
                 groups,
                 allow_nested=True,
                 within=validate_within(getattr(self, "within", None)),
+                has_router=self._routes_no_config_auto_k()
+                or getattr(self, "estimator", None) == "gaussian",
             )
             if (
                 has_supervised_categoricals
