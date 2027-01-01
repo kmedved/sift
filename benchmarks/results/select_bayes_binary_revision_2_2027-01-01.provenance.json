@@ -1,0 +1,221 @@
+{
+  "date": "2027-01-01",
+  "csv_sha256": "eb50a60ce7ea49144c2e781a56f7551abe48ae6d562e33408eda71607bf2bdb6",
+  "what": "Development comparisons on previously audited data. The 93% recall target was missed. A different author must repeat the blind test on new tables and planted effects.",
+  "machine": "Mac Studio (arm64), one thread per fit, shared load",
+  "versions": {
+    "python": "3.11.16",
+    "numpy": "2.3.5",
+    "numba": "0.63.1",
+    "scipy": "1.17.1",
+    "scikit-learn": "1.8.0",
+    "lightgbm": "4.6.0"
+  },
+  "engine_sha256": {
+    "dd460a7": "bd50fd9095333e3031f84c96f836a4fc52775f71291361e990be52a1e48e61fe",
+    "bdc86167": "7ada729b117652a707a53baea6c341fb9b116f1ae3d8b210bca3f865293cf96e",
+    "revision_2": "71388d2ab50e593da9dfe297f563e007be552d5f816c188369601c4c9ebdad41"
+  },
+  "generator": {
+    "source": "dec31_blind_test_evidence.json",
+    "sha256": "e060bca73e58bacb8db07f8f0ddae544bc371c31006ee3a52a10494f1bbd7ec3",
+    "method": "Use the embedded nulls, plants, real, follow and score scripts. The first two revisions use the recorded paired outputs. Revision 2 uses fresh fits on matching training and test hashes. The ten OpenML files matched the recorded checksums. For the additional nulls, continuous checks and timing we also reran the older code locally.",
+    "extra": "For each shape and seed 610400 to 610402, use numpy default_rng. The first shape is a 1092 by 2002 matrix of independent indicators with probability 0.067. The second is a 2580 by 1600 standard normal matrix. From the same generator use permutation(n) < 15 or < 43 respectively. Selector seeds are 42 through 44."
+  },
+  "columns": {
+    "primary": "Three train/validation/test splits, each clean and with one shuffled copy per column. Average the six paired results per table, then average the ten tables equally. The extended checks include the first three splits and seven more for each condition.",
+    "brier_skill_pct": "Mean of 100 times (1 minus the ratio of held-out Brier loss to the all-column loss on that split). Higher is better. Boosting uses LightGBM.",
+    "brier": "Mean test Brier loss. Lower is better.",
+    "selected": "Mean number of selected columns."
+  },
+  "definitions": {
+    "planted": "Mean per training draw. Recall counts the exact drivers recovered. FDP counts the fraction of picks that are false, zero for an empty set. F1 is twice the true picks divided by the total number picked plus the planted count. The field fp gives the mean number of false picks. Recovery weights each driver by the training variance of its planted term, split equally for joint terms.",
+    "directional": "19 pairs from the audit, including the two feature codings of the public example. Agreement compares ordered selections after reversing labels.",
+    "rss": "Relative percentage change after adding and removing column zero on the first linear draw. Revision 1 records the overwritten denominator. The new engine retains raw residuals. The regression test also forces a binding floor on both draws.",
+    "warm_seconds": "Median of three warm calls on the same 1200 by 150 Gaussian table with 5% shuffled positives, seed 995693, selector seed 42. Timing depends on system load.",
+    "fixed_offset_gain": "The 164 feasible indicator scores use the original single-precision inputs. The reference optimizes the fixed-offset likelihood in double precision. The public example has reference gain 27.00903961554347. The base had no such correction."
+  },
+  "results": {
+    "dd460a7": {
+      "directional_pairs_agree": 19,
+      "real_tables_changed_on_label_flip": 6,
+      "fixed_offset_gain": null,
+      "rss_change_pct": {
+        "2": 1.9104973159045358e-07,
+        "5": 1.3078909066877031e-06
+      },
+      "rare_synthetic": {
+        "runs": 120,
+        "picks": 1501,
+        "mean": 12.508333333333333,
+        "maximum": 93
+      },
+      "panel_all_prevalences": {
+        "runs": 30,
+        "picks": 391,
+        "mean": 13.033333333333333,
+        "maximum": 37
+      },
+      "real_shuffles": {
+        "runs": 50,
+        "picks": 19,
+        "mean": 0.38,
+        "maximum": 7
+      },
+      "pc2_mc1_shuffles": {
+        "runs": 10,
+        "picks": 16,
+        "mean": 1.6,
+        "maximum": 7
+      },
+      "additional_sparse": {
+        "runs": 3,
+        "picks": 224,
+        "mean": 74.66666666666667,
+        "maximum": 99
+      },
+      "additional_dense": {
+        "runs": 3,
+        "picks": 10,
+        "mean": 3.3333333333333335,
+        "maximum": 10
+      },
+      "planted": {
+        "runs": 150,
+        "recall": 0.9533333333333334,
+        "fdp": 0.41736000339006035,
+        "f1": 0.6221048568334502,
+        "fp": 10.426666666666666,
+        "recovery": 0.968805781255885,
+        "recall_at_2_and_5_pct": 0.89375
+      },
+      "warm_seconds": 0.37873429199680686
+    },
+    "bdc86167": {
+      "directional_pairs_agree": 2,
+      "real_tables_changed_on_label_flip": 6,
+      "fixed_offset_gain": {
+        "checks": 164,
+        "nonpositive": 57,
+        "worst_relative_error": 5341.321138394262,
+        "public_example": -42.23646612819357
+      },
+      "rss_change_pct": {
+        "2": 4.0742532294300915,
+        "5": 8.067006615348449
+      },
+      "rare_synthetic": {
+        "runs": 120,
+        "picks": 10,
+        "mean": 0.08333333333333333,
+        "maximum": 2
+      },
+      "panel_all_prevalences": {
+        "runs": 30,
+        "picks": 154,
+        "mean": 5.133333333333334,
+        "maximum": 26
+      },
+      "real_shuffles": {
+        "runs": 50,
+        "picks": 2,
+        "mean": 0.04,
+        "maximum": 2
+      },
+      "pc2_mc1_shuffles": {
+        "runs": 10,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "additional_sparse": {
+        "runs": 3,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "additional_dense": {
+        "runs": 3,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "planted": {
+        "runs": 150,
+        "recall": 0.89,
+        "fdp": 0.13727347778509438,
+        "f1": 0.8102452076857851,
+        "fp": 3.2466666666666666,
+        "recovery": 0.9282561844765839,
+        "recall_at_2_and_5_pct": 0.7458333333333333
+      },
+      "warm_seconds": 0.5815547910169698
+    },
+    "revision_2": {
+      "directional_pairs_agree": 19,
+      "real_tables_changed_on_label_flip": 0,
+      "fixed_offset_gain": {
+        "checks": 164,
+        "nonpositive": 0,
+        "worst_relative_error": 1.2272310089267435e-06,
+        "public_example": 27.009038969022072
+      },
+      "rss_change_pct": {
+        "2": -1.564043672352966e-07,
+        "5": -7.711907779039961e-08
+      },
+      "rare_synthetic": {
+        "runs": 120,
+        "picks": 3,
+        "mean": 0.025,
+        "maximum": 2
+      },
+      "panel_all_prevalences": {
+        "runs": 30,
+        "picks": 1,
+        "mean": 0.03333333333333333,
+        "maximum": 1
+      },
+      "real_shuffles": {
+        "runs": 50,
+        "picks": 16,
+        "mean": 0.32,
+        "maximum": 13
+      },
+      "pc2_mc1_shuffles": {
+        "runs": 10,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "additional_sparse": {
+        "runs": 3,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "additional_dense": {
+        "runs": 3,
+        "picks": 0,
+        "mean": 0.0,
+        "maximum": 0
+      },
+      "planted": {
+        "runs": 150,
+        "recall": 0.9105555555555557,
+        "fdp": 0.17949488121611532,
+        "f1": 0.7972288326986271,
+        "fp": 2.566666666666667,
+        "recovery": 0.937254561705725,
+        "recall_at_2_and_5_pct": 0.7791666666666666
+      },
+      "warm_seconds": 0.901827541005332
+    }
+  },
+  "continuous_checks": "All ranking and effect columns and selected names matched the base exactly for ordinary, weighted, panel, autoregressive, weighted panel and noiseless responses.",
+  "tilted_expectations": {
+    "checks": 1330,
+    "max_relative_error": 1.2689510504593216e-06
+  },
+  "limitations": "One shuffled LSVT run accounted for 13 of the 16 false picks on the real shuffles. On the ten extended clean LSVT splits, logistic Brier loss remained above the base. These splits reuse participants."
+}
