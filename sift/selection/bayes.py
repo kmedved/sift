@@ -46,6 +46,7 @@ def select_bayes(
     time : array-like or str, optional
         Time of each row, or the name of a column of ``X``. Rows at one time may share noise, and noise may linger from
         one row of an entity to the next; without ``groups`` and with mostly distinct times all rows are one series.
+        For a yes/no target, noise that lingers is looked for only with ``groups`` and ``time`` together.
     sample_weight : array-like of shape (n_samples,), optional
         How much each row counts, up to a common factor: how precise it is (minutes played, attempts, 1 / variance), or
         only how much it matters to you (recent rows). The data tell which: precise rows are then worth more evidence.
