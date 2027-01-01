@@ -70,6 +70,34 @@ def _strip_router_only_fields(config: AutoKConfig) -> AutoKConfig:
     )
 
 
+def reads_inferred_splits(config: AutoKConfig, method: str) -> bool:
+    """Whether this run scores held-out rows under splits that follow the context.
+
+    True for the router on Gaussian mRMR, JMI and JMIM, for its dense check on
+    CEFS+, and for the cross-fitted members of a consensus.
+    """
+    if config.k_method == "consensus":
+        members = {name.lower() for name in config.consensus_methods}
+        return bool(members & {"gaussian_cv", "xfit_objective"})
+    return config.k_method == "auto" and (method != "cefsplus" or bool(config.auto_dense_check))
+
+
+def effective_split_strategy(config: AutoKConfig, *, has_groups: bool, has_time: bool) -> str:
+    """Return the split scheme that the supplied context allows.
+
+    Without ``time`` the default ``'time_holdout'`` holds out whole groups, or
+    shuffled rows if there are no groups either.
+    """
+    if config.strategy == "group_cv" and not has_groups:
+        raise ValueError(
+            f"k_method={config.k_method!r} with strategy='group_cv' requires groups. "
+            "Pass groups=, or use strategy='kfold' for rows that are independent."
+        )
+    if config.strategy == "time_holdout" and not has_time:
+        return "group_cv" if has_groups else "kfold"
+    return config.strategy
+
+
 def _warn_unread_held_out_fields(config: AutoKConfig, *, reads_splits: bool) -> None:
     """Name held-out settings that no route reads.
 
@@ -96,11 +124,9 @@ def _warn_unread_held_out_fields(config: AutoKConfig, *, reads_splits: bool) -> 
 
 def _auto_route_config(config: AutoKConfig, facts: dict) -> tuple[AutoKConfig, str]:
     if facts["selector_method"] != "cefsplus":
-        strategy = config.strategy
-        if strategy == "time_holdout" and not facts["has_time"]:
-            strategy = "kfold"
-        if strategy == "group_cv" and not facts["has_groups"]:
-            strategy = "kfold"
+        strategy = effective_split_strategy(
+            config, has_groups=facts["has_groups"], has_time=facts["has_time"]
+        )
         # A time holdout is a single split, so the one-SE rule has no split
         # spread to work with and would immediately fall back to "best" with a
         # warning. Route that case to "best" explicitly.

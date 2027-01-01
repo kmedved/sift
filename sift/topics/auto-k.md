@@ -61,7 +61,8 @@ does not read raises a warning. Up to 2.4.0 a config without `k_method` meant `e
 | `consensus` | no | no | yes | no |
 
 Classic paths, nested mode and `select_k_auto` know no other rule than `evaluate`, so `auto` means it there. On Gaussian mRMR, JMI and
-JMIM `auto` is `gaussian_cv`.
+JMIM `auto` is `gaussian_cv`: a time holdout with `time=`, folds of whole entities with only `groups=`, shuffled rows with neither.
+`strategy="kfold"` always shuffles rows, and `"group_cv"` without `groups` is refused. `auto_routing["strategy"]` says which one ran.
 
 What else a call to CEFS+ may ask for, by rule:
 

@@ -28,6 +28,7 @@ from sift import (
     select_cefsplus,
     select_cefsplus_binary,
     select_jmi,
+    select_jmim,
     select_k_elbow,
     select_mrmr,
 )
@@ -1312,6 +1313,108 @@ def _clustered_null_panel(*, n_groups=80, size=15, p=30, seed=0):
     X = np.sqrt(0.8) * rng.normal(size=(n_groups, p))[groups] + np.sqrt(0.2) * rng.normal(size=(n, p))
     y = np.sqrt(0.5) * rng.normal(size=n_groups)[groups] + np.sqrt(0.5) * rng.normal(size=n)
     return pd.DataFrame(X, columns=[f"f{i}" for i in range(p)]), y, groups
+
+
+@pytest.mark.parametrize("select", [select_mrmr, select_jmi, select_jmim])
+@pytest.mark.parametrize("container", [pd.DataFrame, np.asarray])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.filterwarnings(  # On some draws shuffled rows keep noise up to max_k.
+    "ignore:Auto-K router selected the effective max_k:UserWarning"
+)
+def test_gaussian_router_holds_out_whole_groups_without_time(monkeypatch, select, container, weighted):
+    groups = np.repeat(np.arange(40), 10)
+    fold_splits, folds = auto_k_xfit._fold_splits, []
+
+    def record_folds(*args, **kwargs):
+        folds[:] = fold_splits(*args, **kwargs)
+        return folds
+
+    monkeypatch.setattr(auto_k_xfit, "_fold_splits", record_folds)
+
+    def run(seed, **options):
+        rng = np.random.default_rng(seed)
+        X = pd.DataFrame(rng.normal(size=(40, 40))[groups] + 0.05 * rng.normal(size=(400, 40))).add_prefix("noise")
+        y = rng.normal(size=40)[groups] + 0.5 * rng.normal(size=400)
+        result = select(
+            container(X), y, k="auto", task="regression", estimator="gaussian", groups=groups,
+            sample_weight=rng.uniform(0.5, 1.5, 400) if weighted else None,
+            auto_k_config=AutoKConfig(max_k=20, **options), return_result=True, verbose=False,
+        )
+        return result, [len(np.intersect1d(groups[train], groups[held_out])) for train, held_out in folds]
+
+    routed, again = run(0)[0], run(0)[0]
+    named = run(0, k_method="gaussian_cv", strategy="group_cv", selection_rule="one_se")[0]
+    assert routed.selected_features == again.selected_features == named.selected_features
+    pd.testing.assert_frame_equal(
+        routed.diagnostics_["auto_k_diagnostics"], named.diagnostics_["auto_k_diagnostics"]
+    )
+
+    # scikit-learn 1.8 and 1.9.1 deal groups of equal size into different folds, and one draw can be unlucky.
+    kept = {"group_cv": [], "kfold": []}
+    for seed in range(5):
+        for strategy, options in (("group_cv", {}), ("kfold", {"strategy": "kfold"})):
+            result, shared = run(seed, **options)
+            assert len(shared) == 5
+            assert max(shared) == 0 if strategy == "group_cv" else min(shared) > 0
+            assert result.diagnostics_["auto_k"]["auto_routing"]["strategy"] == strategy
+            assert result.selector_metadata["auto_k_strategy"] == strategy
+            kept[strategy].append(len(result.selected_features))
+    assert np.median(kept["group_cv"]) <= 8 < 14 <= np.median(kept["kfold"])
+
+
+@pytest.mark.parametrize(
+    "context, strategy", [((), "kfold"), (("time",), "time_holdout"), (("groups", "time"), "time_holdout")]
+)
+def test_gaussian_router_keeps_its_other_splits(context, strategy):
+    X, y = _regression_data()
+    labels = {"groups": np.repeat(np.arange(24), 10), "time": np.arange(240)}
+    result = select_mrmr(
+        X, y, k="auto", task="regression", estimator="gaussian", auto_k_config=AutoKConfig(min_k=1, max_k=4),
+        return_result=True, verbose=False, **{name: labels[name] for name in context},
+    )
+    assert result.selector_metadata["auto_k_strategy"] == strategy
+
+
+_DENSE_CHECK = {"auto_dense_check": True, "auto_dense_min_k": 1}
+_CONSENSUS = {"k_method": "consensus", "consensus_methods": ("gaussian_cv", "xfit_objective")}
+
+
+@pytest.mark.filterwarnings(  # Whether the rules agree is not the question here.
+    "ignore:consensus auto-k methods disagree:UserWarning", "ignore:Auto-K dense-signal diagnostic:UserWarning"
+)
+def test_cefsplus_cross_checks_hold_out_whole_groups_without_time():
+    X, y = _regression_data()
+
+    def diagnostics(**options):
+        return select_cefsplus(
+            X, y, k="auto", groups=np.repeat(np.arange(24), 10), return_result=True, verbose=False,
+            auto_k_config=AutoKConfig(min_k=1, max_k=4, **options),
+        ).diagnostics_
+
+    routing = diagnostics(**_DENSE_CHECK)["auto_k"]["auto_routing"]
+    assert routing["strategy"] is None  # EBIC chose the count, without splits
+    assert routing["dense_check"]["strategy"] == "group_cv"
+    votes = diagnostics(**_CONSENSUS)["auto_k_diagnostics"]
+    assert votes["note"].tolist() == ["strategy=group_cv"] * 2
+
+
+@pytest.mark.parametrize(
+    "select, options",
+    [
+        (select_mrmr, {}),
+        (select_jmi, {}),
+        (select_jmim, {}),
+        (select_cefsplus, _DENSE_CHECK),
+        (select_cefsplus, _CONSENSUS),
+    ],
+)
+def test_group_split_without_groups_is_refused_before_the_cache(monkeypatch, select, options):
+    X, y = _regression_data()
+    monkeypatch.setattr("sift.selection.filter_payloads._cache_for_gaussian", lambda ctx: pytest.fail("cache built"))
+    kwargs = {} if select is select_cefsplus else {"task": "regression", "estimator": "gaussian"}
+    config = AutoKConfig(strategy="group_cv", min_k=1, max_k=4, **options)
+    with pytest.raises(ValueError, match="strategy='group_cv' requires groups"):
+        select(X, y, k="auto", time=np.arange(240), auto_k_config=config, verbose=False, **kwargs)
 
 
 def test_cluster_greedy_order_requires_grouped_scalar_gaussian_path():

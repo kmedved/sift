@@ -76,6 +76,8 @@ from sift.selection.filter_auto_k_router import (
     _strip_router_only_fields as _strip_router_only_fields,
     _warn_unread_held_out_fields as _warn_unread_held_out_fields,
     auto_k_mode_label as auto_k_mode_label,
+    effective_split_strategy as effective_split_strategy,
+    reads_inferred_splits as reads_inferred_splits,
 )
 
 
@@ -207,11 +209,9 @@ def _run_auto_dense_check(
     if not should_run:
         return
 
-    strategy = config.strategy
-    if strategy == "time_holdout" and time is None:
-        strategy = "kfold"
-    if strategy == "group_cv" and groups is None:
-        strategy = "kfold"
+    strategy = effective_split_strategy(
+        config, has_groups=groups is not None, has_time=time is not None
+    )
     check_config = replace(
         config,
         k_method="gaussian_cv",
@@ -1252,7 +1252,7 @@ def select_gaussian_auto_path(
         raise ValueError("select_gaussian_auto_path requires AutoKConfig(k_method='auto')")
     _warn_unread_held_out_fields(
         auto_k_config,
-        reads_splits=method != "cefsplus" or bool(auto_k_config.auto_dense_check),
+        reads_splits=reads_inferred_splits(auto_k_config, method),
     )
     if auto_k_config.n_eff_mode == "cluster" and groups is None:
         raise ValueError("n_eff_mode='cluster' requires groups")
@@ -1293,6 +1293,9 @@ def select_gaussian_auto_path(
         "facts": facts,
         "objective_penalty": routed_config.objective_penalty
         if routed_config.k_method == "penalized_objective"
+        else None,
+        "strategy": routed_config.strategy
+        if routed_config.k_method == "gaussian_cv"
         else None,
     }
     conditioning_active = not omitted_conditioning(
@@ -1357,6 +1360,7 @@ def select_gaussian_auto_path(
         route["primary"] = route["chosen"]
         route["chosen"] = "penalized_objective"
         route["objective_penalty"] = "ebic"
+        route["strategy"] = None
         route["fallback"] = {
             "chosen": "penalized_objective",
             "objective_penalty": "ebic",
@@ -1575,11 +1579,9 @@ def _consensus_method_k(
         k_hat, _diag = select_k_perm_gap(objective, nulls, cfg)
         return min(k_hat, path_length), ""
     if lower in {"gaussian_cv", "xfit_objective"}:
-        strategy = config.strategy
-        if strategy == "time_holdout" and time is None:
-            strategy = "kfold"
-        if strategy == "group_cv" and groups is None:
-            strategy = "kfold"
+        strategy = effective_split_strategy(
+            config, has_groups=groups is not None, has_time=time is not None
+        )
         cfg = replace(
             base,
             k_method=lower,
