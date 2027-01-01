@@ -85,9 +85,11 @@ form. For a category as one block, `cat_encoding="onehot"` does this for you (`d
 `top_m` limits who enters the greedy path. Leave it unset:
 
 - **CEFS+ and classic mRMR** let all columns compete up to 2,000. Above that they keep 2,000: distinct columns first, by relevance,
-  skipping any whose correlation with a kept one is 0.98 or more. On 2,000 to 10,000 collinear columns with `k=40` this found 30 of 30
-  signal groups, where the old screen by relevance alone (`max(5*k, 250)`) found 4 to 15.
-- **JMI, JMIM and Gaussian mRMR** still use `max(5*k, 250)`. On a wide collinear table pass a larger `top_m`.
+  skipping any whose correlation with a kept one is 0.98 or more. Measured on collinear tables with 30 signal groups and `k=40`, against
+  the old screen by relevance alone (`max(5*k, 250)`): CEFS+ found all 30 instead of 4 to 15 (2,000 to 10,000 columns), classic mRMR 23
+  to 28 instead of 1 to 4 (2,000 and 5,000 columns). `formula="difference"` gained nothing and stayed at 1 to 3.
+- **JMI, JMIM and Gaussian mRMR** still use `max(5*k, 250)`. A larger `top_m` helps Gaussian mRMR on a wide collinear table. Do not widen
+  JMI and JMIM: they found no or hardly any more groups for up to several times the CPU. Take CEFS+ or classic mRMR there.
 - **Binary CEFS+** considers every column. Pass `top_m` if thousands of columns are slow.
 
 `corr_prune=0.95` drops near-copies of better columns before the path. It is off because it also drops suppressors: a column that is

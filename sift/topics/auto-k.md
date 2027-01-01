@@ -91,7 +91,12 @@ pure-noise data sets where more than 3 columns were kept. Smaller is better:
 | `gaussian_cv`, `"one_se"` | 0.0037 | 0 | Sparser; cuts too far when signals are many and weak |
 | `k_posterior`, `consensus` | 0.0017, 0.0016 | 0 | A spread of plausible `k`; disagreement between rules |
 | `stability`, `xfit_objective`, `knockoff_path` | 0.20, 0.04, 0.25 | 0, 0.13, 0.07 | **Failed as sizing rules.** Diagnostics only |
-| `changepoint` | 0.030 | 1.0 | **Failed.** Finds structure in noise |
+| `changepoint` | 0.0019 | 0 | Recalibrated in 2.3.0 and replayed, see below. Experimental |
+
+**`changepoint` no longer finds structure in noise.** Up to 2.2.0 it failed here (regret 0.030, noise 1.0, a median of 74 noise columns),
+because it judged the large first gains of a greedy path by its flat tail. Now a gain must also pass a bound for its rank. The row is a
+replay of the same seeds, where EBIC had 0.0021; with `min_k=1` it kept that one column on all 30 noise sets. On 300 others with `min_k=0`
+it kept 0.027 on average. It has no error guarantee and misses some weak signals, so EBIC stays the default.
 
 **Many weak signals are the exception to EBIC.** With 90,000 grouped rows and 700 columns `gaussian_cv` with `"best"` and `group_cv` kept
 213 columns (regret 0.005), EBIC 200 (0.019), in 6.7 s against 2 ms. Read EBIC there as a count of detectable columns, and size
