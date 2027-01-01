@@ -31,7 +31,9 @@ def auto_k_mode_label(config: AutoKConfig) -> str:
     return labels[config.k_method]
 
 
-def _auto_route_facts(cache, *, method: str, groups, time, n_targets: int = 1) -> dict:
+def _auto_route_facts(
+    cache, *, method: str, groups, time, n_targets: int = 1, conditioned: bool = False
+) -> dict:
     w = np.asarray(cache.sample_weight, dtype=np.float64).reshape(-1)
     weight_sum = float(np.sum(w))
     sum_sq = float(np.sum(w * w))
@@ -48,6 +50,7 @@ def _auto_route_facts(cache, *, method: str, groups, time, n_targets: int = 1) -
         "has_groups": groups is not None,
         "has_time": time is not None,
         "n_targets": int(n_targets),
+        "has_conditioning": bool(conditioned),
     }
 
 
@@ -140,13 +143,24 @@ def _auto_route_config(config: AutoKConfig, facts: dict) -> tuple[AutoKConfig, s
         )
         reason = "non_cefsplus_gaussian_selector"
     elif facts["p_valid"] > facts["n_eff_kish"]:
-        routed = replace(
-            config,
-            k_method="penalized_objective",
-            objective_penalty="ebic",
-            min_k=0,
-        )
+        # With more columns than rows a deep path fits any target exactly, and
+        # its gains outgrow every EBIC penalty.
         reason = "p_valid_exceeds_kish_n_eff"
+        if int(facts.get("n_targets", 1)) >= 2:
+            routed = replace(
+                config,
+                k_method="penalized_objective",
+                objective_penalty="ebic",
+                min_k=0,
+            )
+            reason = f"{reason}_multi_target_ebic"
+        elif facts["has_groups"] or facts["has_conditioning"] or config.greedy_order == "cluster":
+            # perm_gap has no conditioned null, and shuffling within groups
+            # hides columns that are constant in a group.
+            routed = replace(config, k_method="chi2_stop", min_k=0)
+            reason = f"{reason}_groups_or_conditioning"
+        else:
+            routed = replace(config, k_method="perm_gap", min_k=0, perm_null="auto")
     elif facts["weight_skew_ratio"] < 0.8:
         multi_target = int(facts.get("n_targets", 1)) >= 2
         # perm_gap cannot apply the requested cluster design effects.

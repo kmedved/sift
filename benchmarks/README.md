@@ -42,6 +42,7 @@ its `--output` JSON, and reports any rows whose `promotion_status` starts with
 | `bench_catboost.py` | CatBoost split helpers and optional tiny selector smoke cases (skipped without CatBoost). |
 | `auto_k_designs.py` | Shared synthetic DGP registry and support-scoring helpers for auto-k gates. |
 | `bench_auto_k.py` | Auto-k synthetic DGP harness with oracle-risk rows and support-recovery metrics. |
+| `bench_auto_k_short_wide.py` | Null picks, recall and time of CEFS+ `k="auto"` against EBIC, `perm_gap` and `chi2_stop` where columns outnumber the rows, with tall controls. |
 | `bench_auto_k_path_timing.py` | Focused D9 fixed-k `select_cached` path timing with a checksum-bound provenance sidecar. |
 | `bench_runtime_scaling.py` | User-facing single-thread scaling matrix for six dependency-free selector paths, with raw samples, output/data fingerprints, and a checksum-bound provenance sidecar. |
 | `bench_utils.py` | Shared helpers and `SCHEMA_VERSION` for the emitted JSON. |
@@ -327,6 +328,16 @@ None of this had useless columns that never change within an entity, on a panel 
 of them in: an entity's first row keeps more of its level than the later ones once lingering noise is filtered out, and a plain average did
 not remove that. `results/select_bayes_panels_2026-12-30.csv` compares the versions before and after the correction on made-up panels (140
 entities, noise that lingers by 0, 0.3, 0.6 and 0.9, 20 draws each).
+
+## Automatic counts on short wide tables
+
+`results/auto_k_short_wide_2026-12-31.csv` is the reason why the CEFS+ router leaves EBIC when columns outnumber the effective rows. It has
+one row per table and rule, 10 seeds per cell; `ebic` is what the router took before. `context` says what the call passes besides `X` and
+`y`. In `groups` every five rows share a shock of the target. Again, in under a minute with six jobs:
+
+```bash
+python benchmarks/bench_auto_k_short_wide.py --jobs 6 --output /tmp/auto-k-short-wide.csv
+```
 
 ## Output Schema
 

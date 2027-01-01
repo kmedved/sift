@@ -1263,11 +1263,17 @@ def select_gaussian_auto_path(
     n_rows = int(getattr(cache, "n_rows_original", np.asarray(y).shape[0]))
     _y_arr, n_targets = as_regression_targets(y, n_rows)
     _reject_unsupported_multi_target_dense_check(auto_k_config, y, cache)
+    conditioning_active = not omitted_conditioning(
+        kwargs.get("include"), kwargs.get("exclude"), kwargs.get("candidates")
+    )
     facts = _auto_route_facts(
-        cache, method=method, groups=groups, time=time, n_targets=n_targets
+        cache, method=method, groups=groups, time=time, n_targets=n_targets,
+        conditioned=conditioning_active,
     )
     routed_config, reason = _auto_route_config(auto_k_config, facts)
-    if auto_k_config.greedy_order == "cluster" and routed_config.k_method != "penalized_objective":
+    if auto_k_config.greedy_order == "cluster" and routed_config.k_method not in {
+        "penalized_objective", "chi2_stop",
+    }:
         raise ValueError(
             f"greedy_order='cluster' is unavailable on the routed {routed_config.k_method!r} "
             "path. Use Gaussian CEFS+ with k_method='penalized_objective' or 'chi2_stop'."
@@ -1298,9 +1304,6 @@ def select_gaussian_auto_path(
         if routed_config.k_method == "gaussian_cv"
         else None,
     }
-    conditioning_active = not omitted_conditioning(
-        kwargs.get("include"), kwargs.get("exclude"), kwargs.get("candidates")
-    )
     if conditioning_active and bool(auto_k_config.auto_dense_check):
         raise ValueError(
             "k_method='auto' with exact include/exclude/candidates conditioning "

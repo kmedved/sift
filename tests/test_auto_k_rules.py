@@ -999,6 +999,7 @@ def test_auto_k_auto_router_branches_are_reachable():
         verbose=False,
     )
     assert wide.diagnostics_["auto_k"]["auto_routing"]["reason"] == "p_valid_exceeds_kish_n_eff"
+    assert wide.diagnostics_["auto_k"]["auto_routing"]["chosen"] == "perm_gap"
     X = pd.DataFrame(rng.normal(size=(120, 8)), columns=[f"x{i}" for i in range(8)])
     y = X["x0"].to_numpy() + rng.normal(scale=0.4, size=120)
     weights = np.ones(120)
@@ -1029,6 +1030,61 @@ def test_auto_k_auto_router_branches_are_reachable():
         gaussian.diagnostics_["auto_k"]["auto_routing"]["reason"]
         == "non_cefsplus_gaussian_selector"
     )
+
+
+def _short_wide_table(signal, seed=0):
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame(rng.normal(size=(43, 80)), columns=[f"x{i}" for i in range(80)])
+    return X, signal * (X["x0"] - X["x40"]).to_numpy() + rng.normal(size=43)
+
+
+@pytest.mark.parametrize("as_array", [False, True])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_auto_k_short_wide_tables_find_signal_and_not_noise(as_array, weighted):
+    options = {"k": "auto", "verbose": False}
+    if weighted:
+        options["sample_weight"] = np.linspace(0.5, 1.5, 43)
+    X, noise = _short_wide_table(0.0)
+    table = X.to_numpy() if as_array else X
+    with pytest.warns(UserWarning, match="selected 0 features"):
+        assert select_cefsplus(table, noise, **options) == []
+
+    X, y = _short_wide_table(3.0)
+    table = X.to_numpy() if as_array else X
+    result = select_cefsplus(table, y, return_result=True, **options)
+    assert sorted(result.selected_features) == ["x0", "x40"]
+    assert result.diagnostics_["auto_k"]["routed_method"] == "perm_gap"
+    assert select_cefsplus(table, y, **options) == result.selected_features
+    path = select_cefsplus(table, y, **{**options, "k": 10})
+    assert path[:2] == result.selected_features
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"groups": np.arange(43)},
+        {"include": ["x5"]},
+        {"groups": np.arange(43) // 2, "auto_k_config": AutoKConfig(n_eff_mode="cluster")},
+        {"groups": np.arange(43) // 2, "auto_k_config": AutoKConfig(greedy_order="cluster")},
+    ],
+)
+def test_auto_k_short_wide_groups_and_conditioning_use_the_chi_square_stop(options):
+    X, y = _short_wide_table(3.0)
+    result = select_cefsplus(X, y, k="auto", return_result=True, verbose=False, **options)
+    route = result.diagnostics_["auto_k"]["auto_routing"]
+    assert route["chosen"] == "chi2_stop"
+    assert route["reason"] == "p_valid_exceeds_kish_n_eff_groups_or_conditioning"
+    assert sorted(set(result.selected_features) - {"x5"}) == ["x0", "x40"]
+
+
+def test_auto_k_short_wide_blocks_and_two_targets_stay_on_ebic():
+    X, y = _short_wide_table(3.0)
+    options = {"k": "auto", "auto_k_config": AutoKConfig(min_k=0, max_k=2), "return_result": True, "verbose": False}
+    blocks = {f"b{i}": [f"x{2 * i}", f"x{2 * i + 1}"] for i in range(40)}
+    for target, extra in ((np.column_stack([y, X["x7"]]), {}), (y, {"feature_blocks": blocks, "include": ["x4", "x5"]})):
+        with pytest.warns(UserWarning, match="selected the effective max_k"):
+            result = select_cefsplus(X, target, **options, **extra)
+        assert result.diagnostics_["auto_k"]["auto_routing"]["objective_penalty"] == "ebic"
 
 
 def test_auto_k_weight_skew_uses_cluster_ebic_only_when_requested():

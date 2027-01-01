@@ -1,0 +1,75 @@
+{
+ "date": "2026-12-31",
+ "commit": "7c810e393c78025e48eadec8603c4bc4fd163b8e",
+ "dirty": false,
+ "command": "python benchmarks/bench_auto_k_short_wide.py --jobs 6 --output benchmarks/results/auto_k_short_wide_2026-12-31.csv",
+ "csv_sha256": "fa2d2a5dc354267db7f81373d3dfd57b40dcdda910e50e653145f016d43d7de2",
+ "script_sha256": "9626a91304118a4391b2206fabd919752a7ddc823372b1d6085738c24306ede6",
+ "rows": 8580,
+ "environment": {
+  "machine": "Mac Studio (arm64), one thread per process",
+  "python": "3.12.11",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "sklearn": "1.10.0",
+  "pandas": "3.1.2",
+  "numba": "0.68.1"
+ },
+ "what": "Made-up tables. 'ebic' is the rule that the router took before this commit. perm_gap is refused with include, so it has no rows there.",
+ "columns": {
+  "context": "what the call passes besides X and y",
+  "selected": "columns kept, without the included one",
+  "true_found": "planted columns among them; a correlated stand-in counts as false",
+  "false": "the other columns kept",
+  "ranking_ok": "the picks are a prefix of the path at a fixed k",
+  "seconds": "the whole call, once, unwarmed"
+ },
+ "ranking_ok_everywhere": true,
+ "tall_auto_equals_ebic": true,
+ "wide_plain_mean_false": {
+  "many": {
+   "auto": 0.623,
+   "chi2_stop": 0.459,
+   "ebic": 37.187,
+   "perm_gap": 0.623
+  },
+  "noise": {
+   "auto": 0.2,
+   "chi2_stop": 0.059,
+   "ebic": 43.682,
+   "perm_gap": 0.2
+  },
+  "strong": {
+   "auto": 0.285,
+   "chi2_stop": 0.226,
+   "ebic": 39.367,
+   "perm_gap": 0.285
+  },
+  "weak": {
+   "auto": 0.362,
+   "chi2_stop": 0.241,
+   "ebic": 40.856,
+   "perm_gap": 0.362
+  }
+ },
+ "wide_plain_mean_recall": {
+  "many": {
+   "auto": 0.308,
+   "chi2_stop": 0.283,
+   "ebic": 0.652,
+   "perm_gap": 0.308
+  },
+  "strong": {
+   "auto": 0.826,
+   "chi2_stop": 0.83,
+   "ebic": 0.926,
+   "perm_gap": 0.826
+  },
+  "weak": {
+   "auto": 0.576,
+   "chi2_stop": 0.504,
+   "ebic": 0.785,
+   "perm_gap": 0.576
+  }
+ }
+}

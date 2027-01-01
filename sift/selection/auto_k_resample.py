@@ -247,7 +247,8 @@ def select_k_perm_gap(
     """Select k by comparing the real objective curve to permutation null paths.
 
     This is the rule behind ``AutoKConfig(k_method="perm_gap")`` and the
-    router's choice under heavy weight skew. It is Tibshirani's gap statistic
+    router's choice under heavy weight skew and for tables with more columns
+    than effective rows. It is Tibshirani's gap statistic
     moved from clustering onto a selection path: the gap
     ``Gap(k) = obj(k) - mean_b obj_b(k)`` rises while signal remains and goes
     flat once the real greedy is picking the same kind of maxima a null run

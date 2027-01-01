@@ -106,6 +106,7 @@ rows without `y`, or the scores are missing or wrong. CatBoost needs a DataFrame
 4. **On panels pass `groups=` to `k="auto"`.** Otherwise traits that are constant per player look significant by chance.
 5. `k="auto"` is routed for CEFS+, and `AutoKConfig(max_k=60)` only caps that. Gaussian mRMR, JMI and JMIM are routed, to `gaussian_cv`,
    only when given a config. Otherwise these and the classic ones need `groups` or `time`. All but CEFS+ keep columns even on noise.
+   With more columns than rows, so does CEFS+ on blocks, 2-D `y` and binary log loss: fix `k` there.
 6. `k` is an upper bound, `include=` comes on top of it, and with blocks it counts blocks.
 7. With many weak signals EBIC counts what is detectable, not what predicts best: `AutoKConfig.predictive("kfold")`
    (shuffled folds, so hindsight; for later dates `"time_holdout"`).

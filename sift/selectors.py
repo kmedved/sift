@@ -2518,8 +2518,9 @@ class CEFSPlusSelector(_BaseSelector):
     per-target scaling, but ``k_method="evaluate"`` averages the per-target
     held-out errors in raw target units, so rescaling one target column can
     change the chosen ``k``; standardize the targets first when each should
-    count equally. With heavily skewed ``sample_weight`` the measured
-    ``k="auto"`` router uses the EBIC penalized objective for 2-D targets.
+    count equally. The ``k="auto"`` router uses the EBIC penalized objective
+    for every 2-D target; with more columns than rows EBIC keeps noise, so give
+    a fixed ``k`` there.
 
     Examples
     --------

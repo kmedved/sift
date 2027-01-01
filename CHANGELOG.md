@@ -5,7 +5,7 @@ What changes in behavior between versions. Older history: `git show pre-agent-do
 ## Unreleased
 
 The documentation is now for agents and inside the package. Selections, defaults and signatures of what 2.4.0 has are unchanged but for
-one default and one fix:
+one default and two fixes:
 
 **Changed default.** `AutoKConfig()` has `k_method="auto"` instead of `"evaluate"`, so `AutoKConfig(max_k=60)` caps the router of CEFS+ and
 no longer replaces it by a time holdout that keeps noise. On 20 tables of 1,000 rows and 120 collinear noise columns it kept a median of
@@ -27,6 +27,16 @@ split; now it holds out whole entities. On 400 rows of 40 entities and 40 column
 - `strategy="group_cv"` without `groups` raises a `ValueError` there instead of shuffling rows. An inferred `group_cv` needs two groups and
   labels without missing values, as a named one does. `strategy="kfold"` restores the old folds.
 - `auto_routing["strategy"]` and `selector_metadata["auto_k_strategy"]` name the splits that the router used.
+
+**Fixed: `k="auto"` of CEFS+ kept noise when columns outnumber rows.** The router took EBIC there, which a path nearly as long as the table
+has rows always beats: on 390 noise tables of 25 to 100 rows and 80 to 500 columns it kept 44 columns on average, now 0.2. It takes
+`perm_gap`, or `chi2_stop` with `groups`, `include`, `exclude` or `candidates`. The order of the columns and tables with fewer columns than
+effective rows are unchanged.
+
+- It holds for `select_cefsplus`, `CEFSPlusSelector` and binary CEFS+ with `loss="brier"`. True columns that EBIC took in along with the
+  noise can now be missing on tables under 60 rows. `AutoKConfig(k_method="penalized_objective", objective_penalty="ebic", min_k=0)`
+  restores the old result. `perm_gap` reruns the path 20 times: about 0.05 s at 100 rows and 500 columns.
+- Blocks, `onehot`, a 2-D `y` and binary log loss stay on EBIC, because no calibrated stop takes them.
 
 - **New: `select_bayes`** finds the columns that a target depends on, with one Bayesian search over lines, curves, pairs and differences of
   close columns. It chooses the count itself and takes `groups`, `time` and weights, and learns from the data how much the weights say about
