@@ -338,7 +338,8 @@ def redundancy_report_frame(
             records.append(
                 (
                     path_rank,
-                    -abs(float(correlation)),
+                    # NaN has no order; rank it after every finite correlation.
+                    np.inf if np.isnan(correlation) else -abs(float(correlation)),
                     candidate_pos,
                     int(selected_pos),
                     selected_labels[path_rank],
