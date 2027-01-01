@@ -66,6 +66,10 @@ class AutoKConfig:
         not by the router on CEFS+: naming a strategy does not ask for
         held-out scoring, ``k_method`` does.
         ``'kfold'`` is rejected for ``k_method='evaluate'``.
+        The router on Gaussian mRMR, JMI and JMIM, ``auto_dense_check`` and
+        the members of a ``'consensus'`` replace the default when there is no
+        ``time``: they hold out whole ``groups``, or shuffled rows without
+        ``groups``. There, too, ``'group_cv'`` without ``groups`` raises.
     metric : str or sklearn scorer, default 'auto'
         Prefix score for ``k_method='evaluate'``. ``'auto'`` resolves to
         ``'rmse'`` (regression) or ``'logloss'`` (classification); the other
@@ -123,8 +127,8 @@ class AutoKConfig:
         and the shuffled k-fold splits need ``0 <= random_state < 2**32``;
         ``'consensus'`` accepts any integer, because each member's seed is
         derived from it modulo ``2**32``. With ``auto_dense_check=True`` the
-        ``gaussian_cv`` cross-check reads it when it falls back to shuffled
-        k-fold (no ``time`` or ``groups`` for the configured strategy); a
+        ``gaussian_cv`` cross-check reads it when its folds are shuffled rows
+        (``strategy='kfold'``, or neither ``time`` nor ``groups``); a
         seed it cannot use there skips the check with a ``UserWarning`` giving
         the reason, and the selected k stands. The other rules never read it.
     elbow_min_rel_gain : float, default 0.02
@@ -1097,8 +1101,8 @@ def _auto_k_method_tags(config: AutoKConfig) -> set[str]:
                 tags.add(lower)
             if lower in {"gaussian_cv", "xfit_objective"}:
                 # The consensus member always derives its fold seed from
-                # random_state, and falls back to shuffled kfold whenever
-                # the configured strategy has no time or groups to use.
+                # random_state, and falls back to shuffled kfold when the
+                # default strategy has neither time nor groups to use.
                 tags.add("xfit_consensus_split")
     elif method == "penalized_objective":
         tags.add("direct_penalized_objective")

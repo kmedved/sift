@@ -60,7 +60,9 @@ from sift.selection.filter_auto_k import (
     AUTO_K_CURVE_KEY,
     auto_k_mode_label,
     build_auto_k_curve_payload,
+    effective_split_strategy,
     prepare_filter_eval_data,
+    reads_inferred_splits,
     select_binary_changepoint,
     select_binary_elbow,
     select_binary_evaluate,
@@ -432,6 +434,14 @@ def make_auto_gaussian(
         assert ctx.auto_k_config is not None
         if ctx.conditioning is not None and getattr(ctx.conditioning, "active", False):
             require_supported_auto_k(ctx.auto_k_config.k_method)
+        method = method_func(ctx)
+        if reads_inferred_splits(ctx.auto_k_config, method):
+            # Refuse a group split without groups before the cache is built.
+            effective_split_strategy(
+                ctx.auto_k_config,
+                has_groups=ctx.groups is not None,
+                has_time=ctx.time is not None,
+            )
         cache, cat_features, effective_weight, target_cv_metadata, y_sel, X_pre = (
             _cache_for_gaussian(ctx)
         )
@@ -442,7 +452,6 @@ def make_auto_gaussian(
             k_method=ctx.auto_k_config.k_method,
             strategy=ctx.auto_k_config.strategy,
         )
-        method = method_func(ctx)
         top_m, corr_prune = _gaussian_screen(ctx, method, int(ctx.auto_k_config.max_k))
         if _kw(ctx, "verbose"):
             logger.info(
@@ -588,6 +597,9 @@ def make_auto_gaussian(
             metadata_extra.update(target_cv_metadata)
         if include_objective_penalty:
             metadata_extra["objective_penalty"] = ctx.auto_k_config.objective_penalty
+        routed_strategy = auto_summary.get("auto_routing", {}).get("strategy")
+        if routed_strategy is not None:
+            metadata_extra["auto_k_strategy"] = routed_strategy
         metadata_extra.update(
             _cache_run_extra(cache, prebuilt=ctx.request.cache is not None)
         )

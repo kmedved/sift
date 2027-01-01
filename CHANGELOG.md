@@ -5,7 +5,7 @@ What changes in behavior between versions. Older history: `git show pre-agent-do
 ## Unreleased
 
 The documentation is now for agents and inside the package. Selections, defaults and signatures of what 2.4.0 has are unchanged but for
-one default and one fix:
+one default and two fixes:
 
 **Changed default.** `AutoKConfig()` has `k_method="auto"` instead of `"evaluate"`, so `AutoKConfig(max_k=60)` caps the router of CEFS+ and
 no longer replaces it by a time holdout that keeps noise. On 20 tables of 1,000 rows and 120 collinear noise columns it kept a median of
@@ -17,6 +17,16 @@ no longer replaces it by a time holdout that keeps noise. On 20 tables of 1,000 
   `within=`, or `target_cv` with `groups` or `time`, such a config is now refused, as `k="auto"` without one is on CEFS+.
 - Classic mRMR, JMI and JMIM, `auto_k_mode="nested"` and `select_k_auto` have no router. There `"auto"` means `"evaluate"`, so their
   results stay, and an explicit `k_method="auto"` works instead of raising.
+
+**Fix that can change results.** Automatic counts that score held-out rows no longer ignore `groups` when `time` is missing. With only
+`groups`, `AutoKConfig(k_method="auto")` on Gaussian mRMR, JMI and JMIM shuffled the rows, so most entities stood on both sides of each
+split; now it holds out whole entities. On 400 rows of 40 entities and 40 columns of noise it keeps 5 to 8 columns instead of 18 or 19
+(`min_k` is 5).
+
+- The same holds for `auto_dense_check` and for `gaussian_cv` and `xfit_objective` inside `consensus`, on CEFS+.
+- `strategy="group_cv"` without `groups` raises a `ValueError` there instead of shuffling rows. An inferred `group_cv` needs two groups and
+  labels without missing values, as a named one does. `strategy="kfold"` restores the old folds.
+- `auto_routing["strategy"]` and `selector_metadata["auto_k_strategy"]` name the splits that the router used.
 
 **Fixed: `k="auto"` of CEFS+ kept noise when columns outnumber rows.** The router took EBIC there, which a path nearly as long as the table
 has rows always beats: on 390 noise tables of 25 to 100 rows and 80 to 500 columns it kept 44 columns on average, now 0.2. It takes
