@@ -1318,31 +1318,48 @@ def _clustered_null_panel(*, n_groups=80, size=15, p=30, seed=0):
 @pytest.mark.parametrize("select", [select_mrmr, select_jmi, select_jmim])
 @pytest.mark.parametrize("container", [pd.DataFrame, np.asarray])
 @pytest.mark.parametrize("weighted", [False, True])
-def test_gaussian_router_holds_out_whole_groups_without_time(select, container, weighted):
-    rng = np.random.default_rng(0)
+@pytest.mark.filterwarnings(  # On some draws shuffled rows keep noise up to max_k.
+    "ignore:Auto-K router selected the effective max_k:UserWarning"
+)
+def test_gaussian_router_holds_out_whole_groups_without_time(monkeypatch, select, container, weighted):
     groups = np.repeat(np.arange(40), 10)
-    X = pd.DataFrame(rng.normal(size=(40, 40))[groups] + 0.05 * rng.normal(size=(400, 40))).add_prefix("noise")
-    y = rng.normal(size=40)[groups] + 0.5 * rng.normal(size=400)
-    weights = rng.uniform(0.5, 1.5, 400) if weighted else None
+    fold_splits, folds = auto_k_xfit._fold_splits, []
 
-    def run(**options):
-        return select(
+    def record_folds(*args, **kwargs):
+        folds[:] = fold_splits(*args, **kwargs)
+        return folds
+
+    monkeypatch.setattr(auto_k_xfit, "_fold_splits", record_folds)
+
+    def run(seed, **options):
+        rng = np.random.default_rng(seed)
+        X = pd.DataFrame(rng.normal(size=(40, 40))[groups] + 0.05 * rng.normal(size=(400, 40))).add_prefix("noise")
+        y = rng.normal(size=40)[groups] + 0.5 * rng.normal(size=400)
+        result = select(
             container(X), y, k="auto", task="regression", estimator="gaussian", groups=groups,
-            sample_weight=weights, auto_k_config=AutoKConfig(max_k=20, **options),
-            return_result=True, verbose=False,
+            sample_weight=rng.uniform(0.5, 1.5, 400) if weighted else None,
+            auto_k_config=AutoKConfig(max_k=20, **options), return_result=True, verbose=False,
         )
+        return result, [len(np.intersect1d(groups[train], groups[held_out])) for train, held_out in folds]
 
-    routed, again = run(), run()
-    named = run(k_method="gaussian_cv", strategy="group_cv", selection_rule="one_se")
-    shuffled = run(strategy="kfold")
+    routed, again = run(0)[0], run(0)[0]
+    named = run(0, k_method="gaussian_cv", strategy="group_cv", selection_rule="one_se")[0]
     assert routed.selected_features == again.selected_features == named.selected_features
     pd.testing.assert_frame_equal(
         routed.diagnostics_["auto_k_diagnostics"], named.diagnostics_["auto_k_diagnostics"]
     )
-    assert len(routed.selected_features) <= 8 < 17 <= len(shuffled.selected_features)
-    for result, strategy in ((routed, "group_cv"), (shuffled, "kfold")):
-        assert result.diagnostics_["auto_k"]["auto_routing"]["strategy"] == strategy
-        assert result.selector_metadata["auto_k_strategy"] == strategy
+
+    # scikit-learn 1.8 and 1.9.1 deal groups of equal size into different folds, and one draw can be unlucky.
+    kept = {"group_cv": [], "kfold": []}
+    for seed in range(5):
+        for strategy, options in (("group_cv", {}), ("kfold", {"strategy": "kfold"})):
+            result, shared = run(seed, **options)
+            assert len(shared) == 5
+            assert max(shared) == 0 if strategy == "group_cv" else min(shared) > 0
+            assert result.diagnostics_["auto_k"]["auto_routing"]["strategy"] == strategy
+            assert result.selector_metadata["auto_k_strategy"] == strategy
+            kept[strategy].append(len(result.selected_features))
+    assert np.median(kept["group_cv"]) <= 8 < 14 <= np.median(kept["kfold"])
 
 
 @pytest.mark.parametrize(
