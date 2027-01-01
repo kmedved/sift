@@ -151,17 +151,19 @@ columns than the version tested, with 14% false choices.
 - **Near-copies split the chance.** On 160 rows with 10,000 columns that largely repeat each other it chose 1 to 4, not even the first of
   its own ranking, and they predicted badly; its first 20 did well. When the set looks too short, read `ranking_`.
 - `relevance` is the chance under this model, not an error rate. For a claim at `q` use `select_fdr` (`knockoffs`).
-- Pass `groups=` and `time=`: rows of an entity or a day may share noise (looked for with more than three rows each), and noise may
-  linger. With `time=` alone, all rows are one series. Without them, slow or entity-constant columns look useful by chance.
+- Pass `groups=` and `time=` to account for shared shocks and persistence within an entity. The search estimates shared shocks with
+  more than three rows per entity or date on average. For yes/no outcomes the lag adjustment is approximate and needs both keys.
+  With `time=` alone, only measured outcomes get a lag adjustment. Persistent columns can still look useful by chance.
 - **Do not trust columns that only tell the date** (a yearly rate) when noise lingers and entities miss rows: on made-up panels 2 to 4 of
   4 useless ones came in. Columns that never change within an entity did better: 1 of 12 in the worst such panel, else 0 to 0.2.
 - Only the average of `y` is modelled. A column that changes nothing but the spread stays out.
 - With many rows and strong effects a few neighbours of the true columns can come in, because no shape fits exactly: 0.6 a table on six
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
 - An integer target with three or more values is a measurement, not classes.
-- **Yes/no targets** are judged by the likelihood of the labels, also rare ones: shuffled labels with 15 yes among 1,092 rows and up to
-  4,004 columns brought nothing in. What can be found depends on the number of the rarer label, not of rows: with 40, weaker effects stay
-  out. Where the labels are nearly told apart, as in images, the set can be shorter than predicts best.
+- **Yes/no targets** use a logistic working response. For larger scores the sampler interpolates one-dimensional Bernoulli likelihood
+  gains at fixed offsets. It still approximates the joint likelihood. Reversing the two labels leaves the answer unchanged. With few
+  examples of one label, weak effects can stay out. Where the labels are nearly told apart, the set can be shorter than predicts best.
+  The binary correction came after the blind tests above.
 - Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300. Memory: 5 GB for 10,000
   columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same
   seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.

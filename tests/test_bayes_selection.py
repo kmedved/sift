@@ -7,8 +7,10 @@ import pandas as pd
 import pytest
 from scipy import sparse
 from scipy.optimize import minimize_scalar
+from sklearn.datasets import load_iris
 
 from sift import as_result, select_bayes
+import sift.estimators.spike_slab as ss
 from sift.estimators.spike_slab import _judge, _tilts, _worth
 
 N = 600
@@ -79,6 +81,136 @@ def test_yes_no_target_takes_any_two_labels(table):
     won = select_bayes(X, np.where(y > y.median(), "won", "lost"))
     assert {"c0", "c1", "c2", "c3"} <= {*won}
     assert won == select_bayes(X, y > y.median()) == select_bayes(X, np.where(y > y.median(), 7, 3))
+
+
+@pytest.mark.parametrize(
+    "n,positives,carriers,protective",
+    [(1000, 500, 40, True), (10000, 500, 200, True), (20000, 400, 400, True), (1000, 20, 5, False)],
+)
+def test_sparse_indicator_is_independent_of_label_and_column_direction(n, positives, carriers, protective):
+    i = np.arange(n)
+    X = (i < carriers).astype(float)[:, None]
+    y = (i >= n - positives if protective else i < positives).astype(int)
+    result = select_bayes(X, y, random_state=42, return_result=True)
+    assert result.selected_features == ["x0"]
+    for x, labels in [(X, 1 - y), (-X, y)]:
+        other = select_bayes(x, labels, random_state=42, return_result=True)
+        pd.testing.assert_frame_equal(result.ranking_, other.ranking_, check_exact=True)
+
+
+def test_label_and_feature_reversals_preserve_a_sparse_signal_among_distractors():
+    rng = np.random.default_rng(610376)
+    X = rng.normal(size=(1000, 40))
+    X[:, 0] = np.arange(1000) < 40
+    y = np.zeros(1000, dtype=int)
+    y[:2] = y[40 + rng.choice(960, 498, replace=False)] = 1
+    weights = rng.uniform(0.8, 1.2, len(y))
+    result = select_bayes(X, y, sample_weight=weights, random_state=42, return_result=True)
+    assert "x0" in result.selected_features
+    for x, labels in [(X, 1 - y), (-X, y)]:
+        other = select_bayes(x, labels, sample_weight=weights, random_state=42, return_result=True)
+        pd.testing.assert_frame_equal(result.ranking_, other.ranking_, check_exact=True)
+        pd.testing.assert_frame_equal(result.diagnostics_["effects"], other.diagnostics_["effects"], check_exact=True)
+
+
+def test_bernoulli_gain_in_both_tails_of_sparse_indicators():
+    n = 1000
+    for mu in (0.05, 0.2, 0.5, 0.8, 0.95):
+        offset = np.log(mu / (1 - mu))
+        for m in (1, 3, 4, 5, 8, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150):
+            a = (np.arange(n) < m).astype(float)
+            a = (a - a.mean()) / a.std()
+            tables = _tilts(np.column_stack([a, -a]), np.ones(n), np.full(n, 1 / n), np.full(n, mu), float(n))
+            for hits in (0, 1, m):
+                rest = round(n * mu) - hits
+                if not 0 <= rest <= n - m:
+                    continue
+                observed = hits * a[0] + rest * a[-1]
+                score = observed / np.sqrt(n * mu * (1 - mu))
+                if abs(score) < 1.42:
+                    continue
+                # Two distinct rows suffice to evaluate the exact log normalizer, even at separation.
+                def loss(b):
+                    change = np.logaddexp(0, offset + b * a[[0, -1]]) - np.logaddexp(0, offset)
+                    return m * change[0] + (n - m) * change[1] - b * observed
+
+                exact = -minimize_scalar(loss, bounds=(-100, 100), method="bounded").fun
+                gain = _worth(tables[0], score) * score**2 / 2
+                assert gain > 0
+                assert gain == pytest.approx(exact, rel=2e-6)
+                assert _worth(tables[1], -score) == _worth(tables[0], score)
+
+
+@pytest.mark.parametrize("positives", [32, 80])
+def test_binary_residual_round_trip_under_a_binding_floor(positives):
+    rng = np.random.default_rng(58239100 + 100 * positives // 16)
+    X = rng.normal(size=(3300, 64))
+    utility = X[:, :4] @ [1.55, -1.23, 0.9, -0.65] + rng.logistic(size=len(X))
+    n = 1600
+    y = np.zeros(n)
+    y[np.argsort(utility[:n])[-positives:]] = 1
+    model = ss._build(X[:n].astype("f"), y, np.ones(n), None, None, 42)
+    G, target = ss._blur(model["G"].copy()), model["y"]
+    z = ss._cross(model["A"], target)
+    S, A, W = np.zeros(1, np.int64), np.zeros((1, 1)), np.zeros((1, len(z)), "f")
+    lam = 1 / (model["neff"] * 0.016)
+    u, v = z.copy(), (G.diagonal() + lam).astype("f")
+    aux = [model["V"][key] for key in ("i", "j", "f", "g")]
+    initial = float(target @ target)
+    rss = initial - ss._enter(G, S, 0, 0, lam, A, W, u, v, np.zeros_like(u), *aux)
+    # Force the bound in both draws, even when the estimated floor is below this particular reduction.
+    floor = max(initial, model["labels"][0])
+    rss, denom = ss._score_noise(rss, floor, True)
+    assert rss < denom == floor
+    rss += ss._leave(z, S, S.copy(), 1, 0, A, W, u, v, *aux)
+    assert rss == pytest.approx(initial, abs=1e-7)
+    np.testing.assert_allclose(u, z, atol=1e-7)
+
+
+def test_binary_panel_filters_lagged_noise_within_entities():
+    rng = np.random.default_rng(19343000)
+    groups = np.repeat(np.arange(50), 20)
+    times = np.tile(np.arange(20), 50)
+    x = rng.normal(size=(50, 20, 12))
+    e = rng.normal(size=(50, 20))
+    for j in range(1, 20):
+        x[:, j] += 0.81 * x[:, j - 1]
+        e[:, j] += 0.86 * e[:, j - 1]
+    y = (e.ravel() > 0).astype(float)
+    model = ss._build(x.reshape(-1, 12).astype("f"), y, np.ones(len(y)), groups, times, 42)
+    assert model["center"].linger > 0
+    np.testing.assert_array_equal(model["center"].follows, times != 0)
+
+
+def test_wide_binary_keeps_a_real_signal_among_shuffled_columns():
+    X, y = load_iris(return_X_y=True)
+    rng = np.random.default_rng(42)
+    noisy = np.column_stack([X] + [rng.permutation(X) for _ in range(15)])
+    # The middle species is distinguished by intermediate petal length and width.
+    selected = select_bayes(noisy, y == 1, random_state=42)
+    assert {"x2", "x3"}.intersection(selected)
+
+
+def test_balanced_wide_binary_recovers_both_drivers():
+    rng = np.random.default_rng(58364100)
+    X = rng.normal(size=(1850, 1200))
+    score = 3.4 * X[:, 0] - 2.2 * X[:, 1] + rng.logistic(size=len(X))
+    y = score[:150] > np.median(score[:150])
+    assert {"x0", "x1"} <= set(select_bayes(X[:150], y, random_state=42))
+
+
+def test_single_carrier_does_not_explain_every_other_row():
+    # A working score can extend past the most successes possible at the observed prevalence.
+    rng = np.random.default_rng(19278102)
+    n, p = 900, 1600
+    labels = rng.normal(size=n)
+    rate = np.exp(rng.uniform(np.log(0.005), np.log(0.4), p))
+    X = rng.poisson(rate, (n, p)) * (rng.random((n, p)) < 0.44)
+    X[:, :p // 4] = X[:, :p // 4] > 0
+    y = np.zeros(n, dtype=int)
+    y[np.argsort(labels)[-9:]] = 1
+    selected = select_bayes(X, y, random_state=505)
+    assert not any(X[:, int(name[1:])].sum() == 1 for name in selected)
 
 
 @pytest.mark.parametrize("share", [0.02, 0.067, None])

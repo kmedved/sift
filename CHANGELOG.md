@@ -22,8 +22,11 @@ no longer replaces it by a time holdout that keeps noise. On 20 tables of 1,000 
   close columns. It chooses the count itself and takes `groups`, `time` and weights, and learns from the data how much the weights say about
   the noise. In two blind tests on 18 and 14 public tables it ranked the true columns higher than elastic net, CEFS+ and LightGBM gain,
   with 12% and 9% false picks. It is not meant to predict better than CEFS+. Limits and numbers: `python -m sift stability`.
-  Yes/no targets are judged by the likelihood of the labels. Before that correction, made after the blind tests, a rare label brought
-  noise in: up to 99 columns on shuffled labels with 15 yes among 1,092 rows, now none. Answers for measured targets did not change.
+  After those tests, we changed the yes/no search to reduce false picks on rare labels. It corrects larger working scores with
+  one-dimensional Bernoulli likelihood gains at fixed offsets. The joint fit remains approximate. Swapping labels preserves the
+  result, and the search keeps the residual error separate from its noise floor. With both `groups` and `time`, binary panels
+  now get an approximate adjustment for persistence within entities. A time key alone gives no binary lag adjustment.
+  The search for measured targets is unchanged.
 
 - **`python -m sift`** prints the version with its commit and a map of what is here: how existing pieces compose, which one does which task,
   what every selector can take, and the traps. `python -m sift TOPIC` prints one of ten cards with the signatures of the installed build,
