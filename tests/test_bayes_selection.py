@@ -6,9 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import sparse
+from scipy.optimize import minimize_scalar
 
 from sift import as_result, select_bayes
-from sift.estimators.spike_slab import _judge
+from sift.estimators.spike_slab import _judge, _tilts, _worth
 
 N = 600
 
@@ -78,6 +79,54 @@ def test_yes_no_target_takes_any_two_labels(table):
     won = select_bayes(X, np.where(y > y.median(), "won", "lost"))
     assert {"c0", "c1", "c2", "c3"} <= {*won}
     assert won == select_bayes(X, y > y.median()) == select_bayes(X, np.where(y > y.median(), 7, 3))
+
+
+@pytest.mark.parametrize("share", [0.02, 0.067, None])
+def test_rare_labels_bring_no_noise_in(share):
+    # few rare labels in few rows of a column, or in a product of two columns, look like far more than they are
+    rng = np.random.default_rng(3)
+    X = rng.normal(size=(1000, 400)) if share is None else (rng.random((1000, 400)) < share) * 1.0
+    for seed in range(3):
+        assert select_bayes(X, rng.permutation(1000) < 15, random_state=seed) == []
+
+
+@pytest.mark.parametrize("one", [True, False])
+def test_rare_labels_show_lines_and_pairs_but_not_their_look_alikes(one):
+    rng = np.random.default_rng(5)
+    X = np.repeat(rng.normal(size=(3000, 20)), 5, axis=1) + 0.5 * rng.normal(size=(3000, 100))
+    logit = 1.2 * X[:, 0] + 1.2 * X[:, 10] * X[:, 20] - 4.5
+    y = rng.random(3000) < 1 / (1 + np.exp(-logit))
+    assert 60 < y.sum() < 240
+    found = select_bayes(X, y if one else ~y, sample_weight=np.full(3000, 2.0))
+    assert {"x0", "x10", "x20"} <= {*found} and len(found) <= 4
+
+
+def test_sparse_columns_that_raise_the_chance_of_a_rare_label():
+    rng = np.random.default_rng(2)
+    X = (rng.random((4000, 100)) < 0.03) * 1.0
+    y = rng.random(4000) < 0.01 + 0.3 * X[:, 0] + 0.3 * X[:, 1]
+    assert {*select_bayes(X, y)} == {"x0", "x1"}
+
+
+@pytest.mark.parametrize("kind", ["sparse", "product", "normal"])
+def test_scores_of_labels_are_worth_their_likelihood(kind):
+    rng = np.random.default_rng(1)
+    n, chance = 1000, rng.uniform(0.005, 0.05, 1000).astype(np.float32)
+    a = {"sparse": (np.arange(n) < 4) * 1.0, "product": rng.normal(size=n) * rng.normal(size=n)}.get(
+        kind, rng.normal(size=n)
+    )
+    w = np.full(n, 1 / n, np.float32)
+    a = ((a - a.mean()) / a.std()).astype(np.float32)
+    table = _tilts(a[:, None], np.ones(n, np.float32), w, chance, float(n))[0]
+    spread = np.sqrt((chance * (1 - chance) * a * a).sum())
+    for score in (-2.0, 1.0, 2.5, 4.0, 5.5):
+        gain = minimize_scalar(
+            lambda b: np.log1p(chance * np.expm1(b * a)).sum() - b * ((chance * a).sum() + score * spread),
+            bounds=(-9, 9), method="bounded", options={"xatol": 1e-9},
+        )
+        if abs(gain.x) < 8.9:  # else no labels have such a score
+            assert _worth(table, score) * score**2 / 2 == pytest.approx(-gain.fun, rel=0.06)
+    assert _worth(table, 4.0) < {"sparse": 0.45, "product": 0.9, "normal": 1.1}[kind]
 
 
 def test_weights(table):

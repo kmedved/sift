@@ -1,7 +1,8 @@
 """A Bayesian search for the columns, curves and pairs that a target depends on: the engine of ``select_bayes``.
 
 1. Short fits of lines and differences settle the noise: averages shared by an entity or a time stamp, noise that
-   lingers from row to row, outlying values of the target, or the working response and row weights of a yes/no target.
+   lingers from row to row, outlying values of the target, or, for a yes/no target, the response and row weights of a
+   logistic fit. The evidence of an effect is then that of the labels, not of normal noise around them.
 2. Look at what the model so far leaves over and shortlist curves and pairs.
 3. Give effects that are very strong for the number of rows finer shapes, and take out what boosted trees of these
    columns still explain. Otherwise look-alike columns would be taken in to mend what a shape misses.
@@ -21,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numba
 import numpy as np
 import scipy.sparse as sp
+from scipy.special import expit
 from threadpoolctl import threadpool_limits
 
 from sift._numba import njit_optional_cache
@@ -44,6 +46,8 @@ PAIR_SIZE = np.array([1, 1, 1, 1, 1, 0.6, 0.3, 0.6, 0.4, 0.2, 0.3, 0.2, 0.1])
 PAIR_ON = np.array([0.4, 0.4, 0.4, 0.4, 0.5, 0.3, 0.3, 0.3, 0.3, 0.2, 0.3, 0.2, 0.2])
 FADE = (2.0, 4.0, 8.0)  # how fast outlying noise may lose its say
 COVER = 5  # rows of the rarer class that a shape must rest on, for yes/no targets
+UNEVEN = 2.0  # yes/no targets: the noise is taken as known if that of a row can be this many times the average
+TILTS, CLEAR = 12, 10.0  # what a score is worth for a yes/no target: most steps in the table, score where it may end
 TRUST = 6.0  # how many effects the starting chances are worth before the data takes over
 GRID = np.array(
     [0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128, 0.256, 0.512, 1.024, 2.048]
@@ -539,6 +543,60 @@ def _factors(u, v, lam, half, rf, rho, gain, fac):
 
 
 @njit_optional_cache(fastmath=True, nogil=True)
+def _tilt(a, w, p, n, out):
+    """What a score of function a is worth for a yes/no target whose rows have chances p and weights w, n rows in all.
+    The gain in log likelihood from a step along a depends on the target through the score alone. Columns of the table:
+    standardized scores and their gain as a share of half the squared score, which it is for normal noise; first for
+    positive scores, then for negative ones. A score that rests on few rare labels is worth far less."""
+    k0, q0, top = np.float32(0), np.float32(0), np.zeros(2, np.float32)
+    for i in range(len(a)):
+        k0 += w[i] * p[i] * a[i]
+        q0 += w[i] * p[i] * (1 - p[i]) * a[i] * a[i]
+        top[0], top[1] = max(top[0], a[i]), max(top[1], -a[i])
+    e, f = np.empty(len(a), np.float32), np.empty(len(a), np.float32)
+    for side in range(2):
+        step = (1 - 2 * side) / max(top[side], np.float32(1e-6))
+        for i in range(len(a)):
+            e[i], f[i] = np.exp(step * a[i]), 1
+        area, k1, q1 = 0.0, 0.0, float(q0)  # area under the mean, mean and variance of the score at the last tilt
+        for g in range(TILTS):
+            k, q = np.float32(0), np.float32(0)
+            for i in range(len(a)):
+                f[i] *= e[i]
+                c = p[i] * f[i] / (1 - p[i] + p[i] * f[i])
+                k += w[i] * c * a[i]
+                q += w[i] * c * (1 - c) * a[i] * a[i]
+            area += 0.5 * step * (k1 + k - k0) + step * step * (q1 - q) / 12
+            k1, q1 = float(k) - k0, float(q)
+            z = out[side, 0, g] = abs(k1) * np.sqrt(n / max(float(q0), 1e-12))
+            out[side, 1, g] = 2 * (step * (g + 1) * k1 - area) * max(float(q0), 1e-12) / max(k1 * k1, 1e-24)
+            if z > CLEAR:
+                out[side, 0, g + 1 :], out[side, 1, g + 1 :] = 1e9, out[side, 1, g]
+                break
+
+
+@njit_optional_cache(nogil=True)
+def _tilts(B, sw, w, p, n):
+    """Tables for all functions in B, which are times root weight sw."""
+    out = np.empty((B.shape[1], 2, 2, TILTS), np.float32)
+    for j in range(B.shape[1]):
+        _tilt(B[:, j] / sw, w, p, n, out[j])
+    return out
+
+
+@njit_optional_cache(fastmath=True, nogil=True)
+def _worth(table, z):
+    t = table[0 if z > 0 else 1]
+    z, x0, y0 = abs(z), 0.0, 1.0
+    for g in range(TILTS):
+        x1, y1 = t[0, g], t[1, g]
+        if z < x1:
+            return y0 + (y1 - y0) * (z - x0) / (x1 - x0)
+        x0, y0 = x1, y1
+    return y0
+
+
+@njit_optional_cache(fastmath=True, nogil=True)
 def _gibbs(
     G,
     z0,
@@ -566,10 +624,13 @@ def _gibbs(
     cf,
     cg,
     cp,
+    labels,
 ):
     """Gibbs sampler over sets of effects; their sizes are integrated out, so effects that overlap make room for each
     other. A step takes a random effect out (or none) and draws one (or none) from the whole dictionary given the rest.
-    Every fifth step also considers the differences of correlated columns."""
+    Every fifth step also considers the differences of correlated columns. labels: for a yes/no target, the smallest error
+    that counts as noise, what scores are worth, and what ``_tilt`` needs to tell it for differences. It is None for a
+    measured target, and the compiler then leaves these parts out."""
     np.random.seed(seed)
     U, d, T, M = len(size), len(z0), len(lognum), len(ci)
     kmax = cap + 14
@@ -599,6 +660,11 @@ def _gibbs(
         twin += kind[i] == 3
     off, inv = np.ones(U), np.ones(U)
     alive = alive.copy()
+    least = LEFT * yy
+    if labels is not None:
+        known, table, B, sw, w, p1 = labels
+        least, share = max(least, known), np.ones(d, np.float32)
+        seen, close = np.zeros(M, np.bool_), np.empty((M, 2, 2, TILTS), np.float32)
     k = nu = nd = kept = 0  # terms, effects and differences in the model
     rss = yy
     for it in range(steps):
@@ -611,7 +677,7 @@ def _gibbs(
                     many[t] = np.random.gamma(few[t] + cnt[t], 1.0) / 1.1 + 1e-9
                 many[t] = min(many[t], 0.25 * np.exp(lognum[t]))  # never more than a quarter of the candidates
             if k > 0:
-                s2 = max(rss, LEFT * yy) / (2 * np.random.gamma(n / 2, 1.0))
+                s2 = max(rss, least) / (2 * np.random.gamma(n / 2, 1.0))
                 b = np.zeros(k)
                 Lo = np.linalg.cholesky(A[:k, :k] + 1e-9 * np.eye(k))
                 for a in range(k):
@@ -690,10 +756,16 @@ def _gibbs(
                 inside[i] = False
                 if kind[i] >= 2:
                     inside[i + twin if kind[i] == 2 else i - twin] = False
-        rss = max(rss, LEFT * yy)
+        rss = max(rss, least)
         rf = np.float32(1 / rss)
         base = np.log(1.5 / (c + 1.0)) if k < cap else -1e9
         _factors(u, v, lam, np.float32(half), rf, rho, gain, fac)
+        if labels is not None:
+            for t in range(d):
+                if gain[t] > 1:
+                    share[t] = _worth(table[t], u[t] * np.sqrt(n / (v[t] * rss)))
+                    gain[t] *= share[t]
+                    fac[t] = 1 - rho[t] + rho[t] * np.sqrt(lam[t] / v[t]) * np.exp(min(gain[t], 80.0))
         each = np.exp(base + np.log(many) - lognum)
         tot, m, nbig = 0.0, 0.0, 0  # weights are exp(log weight - m); m stays 0 unless some unit is very strong
         for i in range(U):
@@ -711,6 +783,8 @@ def _gibbs(
                         g = -half * np.log(max(1 - float(u[t]) * u[t] / v[t] / rss, 1e-12)) + 0.5 * np.log(
                             lam[t] / v[t]
                         )
+                        if labels is not None:
+                            g -= (1 - share[t]) * (g - 0.5 * np.log(lam[t] / v[t]))
                         gain[t] = g - 0.5 * np.log(lam[t] / v[t])
                         x += np.log(rho[t]) + g if g > 30 else np.log(1 - rho[t] + rho[t] * np.exp(g))
                     else:
@@ -751,7 +825,16 @@ def _gibbs(
                     if e < 1.05 * l:
                         continue
                     x = min(float(x_) * x_ / e / rss, 1 - 1e-12)
+                    if labels is not None:
+                        less = 0.0
+                        if half * x > 1:
+                            if not seen[q]:
+                                seen[q] = True
+                                _tilt((cf[q] * B[:, ci[q]] + cg[q] * B[:, cj[q]]) / sw, w, p1, n, close[q])
+                            less = (1 - _worth(close[q], np.sign(x_) * np.sqrt(n * x))) * half * np.log(1 - x)
                     x = c0 + cp[q] - half * np.log(1 - x) + 0.5 * np.log(l / e)
+                    if labels is not None:
+                        x += less
                     keep[nk], cl[nk], cx[nk] = q, x, x_ / e
                     nk += 1
             m = max(0.0, cl[:nk].max()) if nk > 0 else 0.0
@@ -988,7 +1071,7 @@ def _blur(G):
     return G
 
 
-def _draw(G, z0, yy, neff, D, V, sweeps, seed):
+def _draw(G, z0, yy, neff, D, V, sweeps, seed, labels):
     lognum = D["lognum"].copy()
     lognum[4] = np.log(max(len(V["i"]), 2))
     return _gibbs(
@@ -1018,11 +1101,13 @@ def _draw(G, z0, yy, neff, D, V, sweeps, seed):
         V["f"],
         V["g"],
         V["prior"],
+        labels,
     )
 
 
-def _linear(Z, y, noise, neff, seed, sweeps=60):
-    """Short fit of lines and differences. Z: columns before the noise model, y: target after it."""
+def _lines(Z, noise, n, labels):
+    """Columns after the noise model with their cross-products and differences. Z: columns before it, n: rows they are
+    worth, labels: for a yes/no target, weight of every row and its chance."""
     sw = np.sqrt(noise.w)
     A = noise(Z)
     sd = np.sqrt(noise.w @ (A * A))
@@ -1031,25 +1116,31 @@ def _linear(Z, y, noise, neff, seed, sweeps=60):
     scale = np.where(live, 1 / np.maximum(sd, 1e-9), 0).astype(F)
     A = A * scale * sw[:, None]
     G = _cross(A, A)
-    v = (y * sw).astype(F)
-    n = max(neff - noise.lost, 0.1 * neff)
     votes = _votes(G, live)
-    V = _differences(G, live, votes)
-    o = _draw(_blur(G.copy()), _cross(A, v), v @ v, n, _plain(len(live), live, votes), V, sweeps, seed)
-    return dict(
-        A=A,
-        G=G,
-        V=V,
-        live=live,
-        votes=votes,
+    if labels:
+        labels = 0.0, _tilts(A, sw, *labels, float(n)), A, sw, *labels
+    return dict(A=A, G=G, V=_differences(G, live, votes), live=live, votes=votes, scale=scale, labels=labels)
+
+
+def _linear(Z, y, noise, neff, seed, labels):
+    """Short fit of lines and differences. y: target after the noise model."""
+    n = max(neff - noise.lost, 0.1 * neff)
+    M = _lines(Z, noise, n, labels)
+    A, live, votes = M["A"], M["live"], M["votes"]
+    v = (y * np.sqrt(noise.w)).astype(F)
+    D = _plain(len(live), live, votes)
+    o = _draw(_blur(M["G"].copy()), _cross(A, v), v @ v, n, D, M["V"], 60, seed, M["labels"])
+    return M | dict(
         line=o[1],
         diff=o[4],
-        fitted=Z @ (o[2] * scale).astype(F),
+        coef=o[2],
+        role=o[5],
+        fitted=Z @ (o[2] * M["scale"]).astype(F),
         inner=A @ o[2].astype(F),
     )
 
 
-def _shared_noise(Z, y, w, spread, neff, codes, follows, seed):
+def _shared_noise(Z, y, w, spread, neff, codes, follows, seed, labels):
     """Rows of one entity (or time stamp) can share noise, which makes useless columns look useful; but real columns can
     also differ mostly between entities. So fit twice, from "all shared" and from "none shared", re-judge the noise from
     what each fit leaves over, and keep the version that explains the target better for its size."""
@@ -1059,7 +1150,7 @@ def _shared_noise(Z, y, w, spread, neff, codes, follows, seed):
         if w @ T(y) ** 2 < 1e-9 * (w @ (y - w @ y) ** 2):  # labels that tell the target exactly leave nothing to fit
             continue
         for _ in range(2):
-            o = _linear(Z, T(y), T, neff, seed)
+            o = _linear(Z, T(y), T, neff, seed, labels)
             T = _judge(y - o["fitted"], codes, follows, w, spread)
         e = T(y - o["fitted"])
         fit = (
@@ -1084,7 +1175,7 @@ def _codes(labels):
 
 class Target:
     """The target as the sampler should see it, given what is already explained: outlying noise pulled in, or, for a
-    yes/no target, the working response of a logistic fit."""
+    yes/no target, the response of a logistic fit."""
 
     def __init__(self, y, w):
         self.many = len(np.unique(y)) > 2  # otherwise a yes/no target
@@ -1094,28 +1185,50 @@ class Target:
             c = FIRST_CLIP * 1.4826 * np.median(np.abs(y - mid))
             self.first = np.clip(y, mid - c, mid + c) if c > 0 else y
         else:
-            self.u = (y > y.min()).astype(np.float64)
-            self.mu = float(np.clip(w @ self.u, 0.005, 0.995))
-            self.first, self.h = self.u, None
-
-    def logit(self, f, w):
-        """Row weights and response from a first fit f on the 0/1 scale."""
-        eta = np.clip((f - w @ f) / (self.mu * (1 - self.mu)), -4, 4) + np.log(self.mu / (1 - self.mu))
-        p = 1 / (1 + np.exp(-eta))
-        self.h = np.maximum(p * (1 - p), 0.03)
-        return self.h * w / (self.h @ w), eta + (self.u - p) / self.h
+            self.first = self.u = (y > y.min()).astype(np.float64)
+            self.mu = float(w @ self.u)
+            self.even = self.mu * (1 - self.mu)  # noise of a row if all have the same chance; the most is 1/4
 
     def given(self, f, noise):
-        """f: what is explained so far, after the noise model."""
-        if self.many:  # shared shocks go first: bent by the taming, they could no longer be subtracted
-            r = noise(self.y) - f
-            return noise.centred(f + (_tame(r) if self.sure is None else _tame(r * self.sure) / self.sure))
-        f = noise.undo(f)
-        for _ in range(3):  # the constant that makes the average right
-            p = 1 / (1 + np.exp(-np.clip(f, -8, 8)))
-            f = f + (self.w @ (self.u - p)) / (self.w @ (p * (1 - p)))
-        p = 1 / (1 + np.exp(-np.clip(f, -8, 8)))
-        return noise(f + (self.u - p) / self.h)
+        """Measured target. f: what is explained so far, after the noise model."""
+        r = noise(self.y) - f  # shared shocks go first: bent by the taming, they could no longer be subtracted
+        return noise.centred(f + (_tame(r) if self.sure is None else _tame(r * self.sure) / self.sure))
+
+    def logistic(self, B, size):
+        """Logistic regression on functions B, each held back by a normal prior as wide as its size in the search that
+        found it. Returns the logit of every row."""
+        n, B = 1 / (self.w @ self.w), np.column_stack([np.ones(len(self.w)), B])
+        hold = np.r_[0, 1 / np.square(size, dtype=np.float64)]
+        b = np.r_[np.log(self.mu / (1 - self.mu)), np.zeros(len(size))]
+
+        def loss(b):
+            f = B @ b
+            return n * (self.w @ (np.logaddexp(0, f) - self.u * f)) + 0.5 * (hold @ (b * b))
+
+        now, gain = loss(b), np.inf
+        while gain > 1e-3:
+            p = expit(B @ b)
+            H = (B * (n * self.w * p * (1 - p))[:, None]).T @ B + np.diag(hold + 1e-9)
+            step = np.linalg.solve(H, n * (B.T @ (self.w * (self.u - p))) - hold * b)
+            while (gain := now - loss(b + step)) < 0 and np.abs(step).max() > 1e-6:
+                step = step / 2
+            if gain > 0:
+                b, now = b + step, now - gain
+        return B @ b
+
+    def weigh(self, f, columns):
+        """Chance and noise of every row from a first logistic fit f, and the least share of that noise to go by. The
+        labels tell their own noise. What a model leaves over may say less, but not if few rare labels decide about it,
+        or if ten chance finds among so many columns would explain most of so few rows."""
+        self.p = expit(np.clip(f, -8, 8))
+        self.noise = np.maximum(self.p * (1 - self.p), 0.12 * self.even)
+        rare = (0.25 / self.even - 1) / (UNEVEN - 1)
+        chance = 2 * 10 * np.log(columns) * (self.w @ self.w)
+        known = (self.w @ (self.p * (1 - self.p) / self.noise)) / (self.w @ self.noise)
+        self.least = float(min(max(rare, chance), 1) * known)
+
+    def response(self, f):
+        return f + (self.u - expit(np.clip(f, -8, 8))) / self.noise
 
 
 def _build(X, y, w, groups, time, seed):
@@ -1137,12 +1250,13 @@ def _build(X, y, w, groups, time, seed):
     Z, far, tail = _prep(X, w.astype(F))
     target, codes = Target(y, w), _codes((groups, time))
     w = w.astype(F)
+    labels = None if target.many else (w, np.full(n, target.mu, F))
 
     def begin(spread, neff):
         noise = Noise(w)
         if codes or follows is not None:
-            noise = _shared_noise(Z, target.first, w, spread, neff, codes, follows, seed + 1)
-        return noise, _linear(Z, noise(target.first), noise, neff, seed + 2)
+            noise = _shared_noise(Z, target.first, w, spread, neff, codes, follows, seed + 1, labels)
+        return noise, _linear(Z, noise(target.first), noise, neff, seed + 2, labels)
 
     noise, pilot = begin(np.ones(n), neff)
     if target.many and w.max() > 1.001 * w.min():
@@ -1150,16 +1264,19 @@ def _build(X, y, w, groups, time, seed):
         neff = float(1 / (np.square(w, dtype=np.float64) @ spread))  # all rows if the noise follows the weights
         target.sure = 1 / np.sqrt(spread)
         noise, pilot = begin(spread, neff)
+    fitted, neff = pilot["inner"], max(neff - noise.lost, 0.1 * neff)
     if target.many:
         y = target.given(noise(pilot["fitted"]), noise)
     else:
-        rare = min(target.mu, 1 - target.mu)
-        w2, y = target.logit(pilot["fitted"], w)
-        w = w2.astype(F)
-        noise = Noise(w, codes, [m[3] for m in noise.maps], noise.linger, follows, COVER / rare)
-        y = noise(y)
-        pilot = _linear(Z, y, noise, neff, seed + 3, 30)
-    neff = max(neff - noise.lost, 0.1 * neff)
+        shares, rows = [m[3] for m in noise.maps], COVER / min(target.mu, 1 - target.mu)
+        # only what the search on the labels is sure of counts, and held back: weights confirm what they follow
+        use = pilot["role"] > 0.5
+        f = target.logistic(Z[:, use] * pilot["scale"][use], pilot["coef"][use] / np.sqrt(target.even))
+        target.weigh(f, max(pilot["live"].sum(), 2))
+        noise = Noise((target.noise * w / (target.noise @ w)).astype(F), codes, shares, least=rows)
+        pilot |= _lines(Z, noise, neff, (w, target.p.astype(F)))
+        w, y, fitted = noise.w, noise(target.response(f)), noise(f) * np.sqrt(noise.w)
+        pilot["labels"] = target.least / float(w @ (y * y)), *pilot["labels"][1:]
     sw = np.sqrt(w)
     scale = np.sqrt(w @ (y * y))
     y = (y / scale).astype(F)
@@ -1173,9 +1290,10 @@ def _build(X, y, w, groups, time, seed):
         A=pilot["A"],
         G=pilot["G"],
         V=pilot["V"],
+        labels=pilot["labels"],
         votes=pilot["votes"],
         live=pilot["live"],
-        fitted=pilot["inner"] / scale,
+        fitted=fitted / scale,
         line=pilot["line"],
         Z=Z,
         far=far,
@@ -1396,10 +1514,14 @@ def _dictionary(M, cs, pk):
 def _sample(M, D, y, sweeps, seeds):
     """Draw models over the dictionary, once per seed: size and chance by column (line, curve), pair and difference."""
     A, P, p, cs, nq = M["A"], D["P"], M["p"], D["cs"], len(D["pk"])
-    z0, yy = np.concatenate([_cross(A, y), _cross(P, y)]), y @ y
+    z0, yy, labels = np.concatenate([_cross(A, y), _cross(P, y)]), y @ y, M["labels"]
+    if labels:
+        least, table, *rest = labels
+        labels = least, np.concatenate([table, _tilts(P, *rest[1:], float(M["neff"]))]), *rest
 
     def one(seed):
-        imp, pip, coef, cimp, cpip, role, alone = _draw(D["G"], z0, yy, M["neff"], D, M["V"], sweeps, seed)
+        o = _draw(D["G"], z0, yy, M["neff"], D, M["V"], sweeps, seed, labels)
+        imp, pip, coef, cimp, cpip, role, alone = o
         out = dict(coef=coef, role=role, alone=alone)
         for name, v, c in (("size", imp, cimp), ("prob", pip, cpip)):
             curve = np.zeros(p)
@@ -1485,6 +1607,18 @@ def _missed(M, D, coef, y):
     return (np.clip((guess @ left) / max(guess @ guess, 1e-12), 0, 1) * guess).astype(F)
 
 
+def _again(M, D, o):
+    """Response and fit of the logistic model with the effects that the last search is sure of."""
+    target, p, coef, role, each = M["target"], M["p"], o["coef"], o["role"], D["kind"] != 2
+    sure = (role[D["first"]] > 0.5) & ((D["second"] < 0) | (role[D["second"]] > 0.5))
+    use = np.flatnonzero(np.repeat(sure[each], D["size"][each]) & (coef != 0))  # kind 2 repeats terms of kind 3
+    use = np.sort(use[np.argsort(-np.abs(coef[use]), kind="stable")[:MOST_TERMS]])
+    B = np.column_stack([M["A"][:, use[use < p]], D["P"][:, use[use >= p] - p]]) / M["sw"][:, None]
+    B = np.array([M["center"].undo(b) for b in B.T]).reshape(-1, len(B)).T
+    f = target.logistic(B, np.abs(coef[use]) * M["scale"])
+    return [(M["center"](v) / M["scale"] * M["sw"]).astype(F) for v in (target.response(f), f)]
+
+
 def _finish(M, seed):
     """Look for curves and pairs in what is left and sample; then average longer runs over the last dictionary."""
     y, V, target, fitted, o = M["y"], M["V"], M["target"], M["fitted"], None
@@ -1493,7 +1627,10 @@ def _finish(M, seed):
         o = _sample(M, D, y, 60, [seed + 20 + look])[0] | dict(cs=D["cs"], pk=D["pk"])
         fitted = M["A"] @ o["coef"][: M["p"]].astype(F) + D["P"] @ o["coef"][M["p"] :].astype(F)
         M["strong"] = _strong(M, D, o["size"], y - fitted)
-        y = (target.given(fitted / M["sw"] * M["scale"], M["center"]) / M["scale"] * M["sw"]).astype(F)
+        if target.many:
+            y = (target.given(fitted / M["sw"] * M["scale"], M["center"]) / M["scale"] * M["sw"]).astype(F)
+        else:
+            y, fitted = _again(M, D, o)
     runs = _sample(M, D, y - _missed(M, D, o["coef"], y), SWEEPS, [seed + 1000 * k for k in range(CHAINS)])
     o = {k: [np.mean([r[k][q] for r in runs], axis=0) for q in range(4)] for k in ("size", "prob")}
     role, alone = (np.mean([r[k] for r in runs], axis=0) for k in ("role", "alone"))

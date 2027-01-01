@@ -159,6 +159,9 @@ columns than the version tested, with 14% false choices.
 - With many rows and strong effects a few neighbours of the true columns can come in, because no shape fits exactly: 0.6 a table on six
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
 - An integer target with three or more values is a measurement, not classes.
+- **Yes/no targets** are judged by the likelihood of the labels, also rare ones: shuffled labels with 15 yes among 1,092 rows and up to
+  4,004 columns brought nothing in. What can be found depends on the number of the rarer label, not of rows: with 40, weaker effects stay
+  out. Where the labels are nearly told apart, as in images, the set can be shorter than predicts best.
 - Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300. Memory: 5 GB for 10,000
   columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same
   seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
