@@ -329,6 +329,12 @@ of them in: an entity's first row keeps more of its level than the later ones on
 not remove that. `results/select_bayes_panels_2026-12-30.csv` compares the versions before and after the correction on made-up panels (140
 entities, noise that lingers by 0, 0.3, 0.6 and 0.9, 20 draws each).
 
+The search for yes/no targets was changed after all of this. `results/select_bayes_binary_revision_2_2027-01-01.csv` has the author's
+development comparisons, not a blind result. A blind test of the same engine followed on 12 other public tables and new made-up ones, with
+seven marks set before the run. Six were met. Missed was the mark for prediction on real tables: slightly worse than before, within the noise.
+Small wide tables with labels near balance got worse: 240 instead of 46 shuffled copies chosen on 40 splits of four tables. The tester was
+the same kind of model as a co-author of the first revision. The data of that test are not in this repository.
+
 ## Automatic counts on short wide tables
 
 `results/auto_k_short_wide_2026-12-31.csv` is the reason why the CEFS+ router leaves EBIC when columns outnumber the effective rows. It has

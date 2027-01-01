@@ -46,7 +46,8 @@ effective rows are unchanged.
   one-dimensional Bernoulli likelihood gains at fixed offsets. The joint fit remains approximate. Swapping labels preserves the
   result, and the search keeps the residual error separate from its noise floor. With both `groups` and `time`, binary panels
   now get an approximate adjustment for persistence within entities. A time key alone gives no binary lag adjustment.
-  The search for measured targets is unchanged.
+  The search for measured targets is unchanged. In a blind test of this change, false picks on 90 tables with rare labels and no signal
+  fell from 1,488 to 7. Small wide tables with labels near balance now bring in more noise columns than before.
 
 - **`python -m sift`** prints the version with its commit and a map of what is here: how existing pieces compose, which one does which task,
   what every selector can take, and the traps. `python -m sift TOPIC` prints one of ten cards with the signatures of the installed build,

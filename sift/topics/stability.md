@@ -161,12 +161,16 @@ columns than the version tested, with 14% false choices.
   tables of 30,000 to 38,000 rows with four true columns, most where many columns are lags or sums of each other. They come last.
 - An integer target with three or more values is a measurement, not classes.
 - **Yes/no targets** use a logistic working response. For larger scores the sampler interpolates one-dimensional Bernoulli likelihood
-  gains at fixed offsets. It still approximates the joint likelihood. Reversing the two labels leaves the answer unchanged. With few
-  examples of one label, weak effects can stay out. Where the labels are nearly told apart, the set can be shorter than predicts best.
-  The binary correction came after the blind tests above.
-- Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300. Memory: 5 GB for 10,000
-  columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads, `NUMBA_NUM_THREADS` at most. The same
-  seed repeats the answer on the same kind of machine; between Apple and Intel it differs as between two seeds.
+  gains at fixed offsets. It still approximates the joint likelihood. Reversing the two labels leaves the answer unchanged. This came
+  after the tests above and had a blind test of its own (2027-01-01): 7 false picks on 90 tables with 1% to 5% of one label and no signal,
+  and 96% of the planted columns with 11% false choices. With 2% of one label weak effects can stay out: 83% found, from 5% on 99% or more.
+- **Small wide tables with yes/no labels near balance: expect noise in the set.** Where the columns nearly tell the labels apart, the set
+  is usually longer, not shorter. On four real tables (52 to 226 rows, 182 to 1,203 columns) with a shuffled copy of every column added,
+  37% of the chosen columns were shuffled copies; on eight larger tables 6%. Treat the set as candidates and confirm them on other rows.
+- Cost: 0.5 s for 2,000 rows x 100 columns, 3 s for 2,000 x 3,000, 4 s for 50,000 x 100, 30 s for 200,000 x 300; yes/no targets
+  take up to about twice as long. Memory: 5 GB for 10,000 columns, 7 GB for 200,000 x 300. Its eight repeats use up to eight threads,
+  `NUMBA_NUM_THREADS` at most. The same seed repeats the answer on the same kind of machine; between Apple and Intel it differs as
+  between two seeds.
 
 ## Combine answers instead of averaging them
 
