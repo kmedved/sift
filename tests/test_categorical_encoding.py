@@ -474,6 +474,25 @@ def test_onehot_missing_unknown_and_zero_weight_cap():
     assert float(Xt.loc[1, "city__missing"]) == 1.0
 
 
+def test_onehot_string_and_mixed_columns_agree():
+    values = ["b", "a", "a\0b", None, "", "é", np.nan, "a", "b"]
+    weights = [1, 2, 1, 1, 2, 1, 1, 0, 1, 0]
+    strings = pd.DataFrame({"c": values + ["unused"]}, dtype=object)
+    mixed = pd.DataFrame({"c": values + [1]}, dtype=object)
+    scored = pd.DataFrame({"c": ["new", "unused", None, "é", "b"]}, dtype=object)
+    for max_levels in (3, 32):
+        fast = OneHotBlockEncoder(["c"], max_levels=max_levels).fit(strings, sample_weight=weights)
+        slow = OneHotBlockEncoder(["c"], max_levels=max_levels).fit(mixed, sample_weight=weights)
+        spec = fast.vocabulary_["c"]
+        assert spec == slow.vocabulary_["c"]
+        assert list(spec["mass"]) == list(slow.vocabulary_["c"]["mass"])
+        assert spec["retained"][:3] == (("missing",), ("str", ""), ("str", "a"))
+        fitted = [enc.transform(X).iloc[:-1] for enc, X in ((fast, strings), (slow, mixed))]
+        pd.testing.assert_frame_equal(*fitted)
+        rows = pd.concat([scored, pd.DataFrame({"c": [1]}, dtype=object)])
+        pd.testing.assert_frame_equal(fast.transform(scored), slow.transform(rows).iloc[:-1])
+
+
 def test_onehot_name_collision_raises():
     X = pd.DataFrame({"city": ["NY", "LA"], "city__NY": [0.0, 1.0]})
     y = np.array([0.0, 1.0])
