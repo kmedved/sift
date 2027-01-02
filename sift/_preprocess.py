@@ -1607,6 +1607,20 @@ def _onehot_level_identity(value: Any) -> tuple:
         return ("unhashable", type(value).__name__, repr(value))
 
 
+def _string_codes(
+    observed: np.ndarray, positive: np.ndarray | None = None
+) -> tuple[np.ndarray, list[tuple]] | None:
+    """Factorize strings and missing values in first (positive) occurrence order."""
+    if pd.api.types.infer_dtype(observed, skipna=True) != "string":
+        return None
+    if positive is not None:
+        observed = observed[positive]
+    # A distinct non-string forces object hashing: pandas' string hash table
+    # can conflate strings after an embedded NUL. Discard the extra level.
+    codes, levels = pd.factorize(np.append(observed, 0), sort=False, use_na_sentinel=False)
+    return codes[:-1], [_onehot_level_identity(value) for value in levels[:-1]]
+
+
 def _fitted_level_identity(identity: tuple, vocabulary: Container[tuple]) -> tuple | None:
     """Fitted identity for a transform value, or ``None`` when unknown.
 
@@ -1893,13 +1907,19 @@ class OneHotBlockEncoder(BaseEstimator, TransformerMixin):
         occupied: set[str],
     ) -> dict[str, Any]:
         observed = series.to_numpy(dtype=object, copy=False)
-        identities = [_onehot_level_identity(value) for value in observed]
         positive = weights > 0.0
         mass: dict[tuple, float] = {}
-        for ident, keep, weight in zip(identities, positive, weights):
-            if not keep:
-                continue
-            mass[ident] = mass.get(ident, 0.0) + float(weight)
+        strings = _string_codes(observed, positive)
+        if strings is not None:
+            codes, identities = strings
+            totals = np.bincount(codes, weights=weights[positive])
+            mass = dict(zip(identities, totals.tolist()))
+        else:
+            identities = [_onehot_level_identity(value) for value in observed]
+            for ident, keep, weight in zip(identities, positive, weights):
+                if not keep:
+                    continue
+                mass[ident] = mass.get(ident, 0.0) + float(weight)
         if not mass:
             raise ValueError(
                 f"onehot column {col!r} has no positive-weight rows to learn a vocabulary"
@@ -1940,11 +1960,22 @@ class OneHotBlockEncoder(BaseEstimator, TransformerMixin):
         n = len(series)
         values = {name: np.zeros(n, dtype=np.float64) for name in dummy_names}
         observed = series.to_numpy(dtype=object, copy=False)
-        for i, value in enumerate(observed):
-            ident = _fitted_level_identity(_onehot_level_identity(value), mapping)
-            dummy = other_name if ident is None else mapping[ident]
-            if dummy is not None:
-                values[dummy][i] = 1.0
+        strings = _string_codes(observed)
+        if strings is not None:
+            codes, identities = strings
+            positions = {name: position for position, name in enumerate(dummy_names)}
+            level_positions = [
+                positions.get(mapping.get(ident, other_name), -1) for ident in identities
+            ]
+            row_positions = np.array(level_positions)[codes]
+            for name, position in positions.items():
+                values[name][row_positions == position] = 1.0
+        else:
+            for i, value in enumerate(observed):
+                ident = _fitted_level_identity(_onehot_level_identity(value), mapping)
+                dummy = other_name if ident is None else mapping[ident]
+                if dummy is not None:
+                    values[dummy][i] = 1.0
         return [
             pd.Series(values[name], index=series.index, name=name, dtype=np.float64)
             for name in dummy_names

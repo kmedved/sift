@@ -25,6 +25,7 @@ from sift._preprocess import (
     _fitted_level_identity,
     _level_sort_text,
     _onehot_level_identity,
+    _string_codes,
     ensure_weights,
     require_unique_encoding_columns,
 )
@@ -61,20 +62,6 @@ def require_unsupervised_auto_k(method: str | None) -> None:
         f"cat_encoding in {{'ordinal', 'frequency'}} is not supported with "
         f"k_method={method!r}: " + UNSUPPORTED_UNSUPERVISED_AUTO_K_MESSAGE
     )
-
-
-def _string_codes(
-    observed: np.ndarray, positive: np.ndarray | None = None
-) -> tuple[np.ndarray, list[tuple]] | None:
-    """Factorize strings and missing values in first (positive) occurrence order."""
-    if pd.api.types.infer_dtype(observed, skipna=True) != "string":
-        return None
-    if positive is not None:
-        observed = observed[positive]
-    # A distinct non-string forces object hashing: pandas' string hash table
-    # can conflate strings after an embedded NUL. Discard the extra level.
-    codes, levels = pd.factorize(np.append(observed, 0), sort=False, use_na_sentinel=False)
-    return codes[:-1], [_onehot_level_identity(value) for value in levels[:-1]]
 
 
 def _positive_mass(series: pd.Series, weights: np.ndarray) -> dict[tuple, float]:
